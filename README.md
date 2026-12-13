@@ -1,6 +1,6 @@
 # autonomous_drone_ws
 
-ROS 2 C++ (`rclcpp`) workspace for an autonomous drone stack spanning mission control & safety (V1), vision & obstacle avoidance (V2), and multi-frame object tracking (V3).
+ROS 2 C++ (`rclcpp`) workspace for an autonomous drone stack spanning mission control & safety (V1), vision & obstacle avoidance (V2), and multi-frame object tracking & collision prediction (V3).
 
 ## Workspace Structure
 
@@ -11,11 +11,10 @@ autonomous_drone_ws/
 ├── install/                  # colcon install space & setup scripts (generated)
 ├── log/                      # colcon build/test logs (generated)
 └── src/
-    ├── cpp_pubsub/           # Minimal ROS 2 publisher/subscriber example
     ├── drone_interfaces/     # Custom ROS 2 messages (Detection, Detections, TrackedObject, TrackedObjects)
-    ├── mission_pkg/          # isdc_autonomy: mission controller, safety watchdog, mock_drone, Gazebo world (Git repo)
+    ├── mission_pkg/          # isdc_autonomy: mission controller, safety watchdog, mock_drone, Gazebo world
     ├── vision_pkg/           # V2 perception: camera_node, detector_node, obstacle_manager, vision.launch.py
-    └── tracking_pkg/         # V3 tracking: tracker_node (persistent track IDs on /tracked_objects)
+    └── tracking_pkg/         # V3 tracking: tracker_node, collision_predictor
 ```
 
 ## Packages
@@ -24,9 +23,8 @@ autonomous_drone_ws/
 | :--- | :--- | :--- | :--- |
 | **`drone_interfaces`** | Custom `.msg` definitions for detections and tracked objects. | — | [src/drone_interfaces/README.md](src/drone_interfaces/README.md) |
 | **`isdc_autonomy`** (`mission_pkg`) | Mission state machine (`TAKEOFF`, `FLY_TO_WAYPOINT`, `HOVER`, `AVOID_OBSTACLE`, `RETURN_HOME`, `LAND`), battery & odometry watchdogs, `mock_drone`, and `mars_arena.sdf`. | `mission_controller`, `mock_drone` | [src/mission_pkg/README.md](src/mission_pkg/README.md) |
-| **`vision_pkg`** | V2 perception pipeline: 30 FPS camera publisher (`640x480`), 5 FPS detector node, and `obstacle_manager` publishing `/obstacle_detected`. | `camera_node`, `detector_node`, `obstacle_manager` | [src/vision_pkg/README.md](src/vision_pkg/README.md) |
-| **`tracking_pkg`** | V3 object tracker assigning persistent `track_id`s across frames via nearest-centroid matching. | `tracker_node` | [src/tracking_pkg/README.md](src/tracking_pkg/README.md) |
-| **`cpp_pubsub`** | Minimal `rclcpp` publisher/subscriber example on `chatter`. | `talker`, `listener` | [src/cpp_pubsub/README.md](src/cpp_pubsub/README.md) |
+| **`vision_pkg`** | V2 perception pipeline: 30 FPS camera publisher (`640x480`), 5 FPS detector node, and `obstacle_manager` consuming `/tracked_objects` to publish `/obstacle_detected`. | `camera_node`, `detector_node`, `obstacle_manager` | [src/vision_pkg/README.md](src/vision_pkg/README.md) |
+| **`tracking_pkg`** | V3 object tracker (`tracker_node`) assigning persistent `track_id`s on `/tracked_objects`, and `collision_predictor` publishing `/collision_risk`. | `tracker_node`, `collision_predictor` | [src/tracking_pkg/README.md](src/tracking_pkg/README.md) |
 
 ## Architecture Overview
 
@@ -34,11 +32,15 @@ autonomous_drone_ws/
 Camera ──> camera_node ──(/camera/image_raw, 30 Hz)──> detector_node (5 Hz)
                                                                │
                                                           (/detections)
+                                                               ▼
+                                                         tracker_node
+                                                               │
+                                                       (/tracked_objects)
                                                                │
                         ┌──────────────────────────────────────┴──────────────────────────────────────┐
                         ▼                                                                             ▼
-                obstacle_manager                                                                tracker_node
-             (/obstacle_detected)                                                            (/tracked_objects)
+                obstacle_manager                                                              collision_predictor
+             (/obstacle_detected)                                                              (/collision_risk)
                         │
                         ▼
                mission_controller ──(/cmd_vel, 20 Hz)──> mock_drone / Flight Controller
@@ -76,7 +78,8 @@ ros2 launch isdc_autonomy mission.launch.py
 ros2 launch vision_pkg vision.launch.py
 ```
 
-### Run Object Tracker
+### Run Object Tracker & Collision Predictor
 ```bash
 ros2 run tracking_pkg tracker_node
+ros2 run tracking_pkg collision_predictor
 ```

@@ -1,15 +1,22 @@
 # tracking_pkg
 
-Version 3 object tracking package for assigning persistent IDs to detections across frames.
+Version 3 object tracking and collision prediction package.
 
 ## Nodes
 
-### `tracker_node` (`src/tracker_node.cpp`)
+### 1. `tracker_node` (`src/tracker_node.cpp`)
 - **Subscribes:** `/detections` (`drone_interfaces::msg::Detections`)
 - **Publishes:** `/tracked_objects` (`drone_interfaces::msg::TrackedObjects`)
 - **Parameters:**
   - `max_match_distance` (default: `80.0` px) — maximum centroid distance to associate a detection with an existing track of the same `label`.
   - `max_track_age` (default: `1.5` s) — time before an unseen track is pruned.
+
+### 2. `collision_predictor` (`src/collision_predictor.cpp`)
+- **Subscribes:** `/tracked_objects` (`drone_interfaces::msg::TrackedObjects`)
+- **Publishes:** `/collision_risk` (`std_msgs::msg::Bool`)
+- **Parameters:**
+  - `growth_rate_threshold` (default: `0.35` /s) — relative bounding-box area growth rate threshold to flag an approaching object.
+  - `min_area` (default: `2500.0` px²) — minimum bounding-box area before flagging collision risk.
 
 ## Build & Run
 
@@ -18,4 +25,5 @@ cd ~/autonomous_drone_ws
 colcon build --packages-select drone_interfaces tracking_pkg
 source install/setup.bash
 ros2 run tracking_pkg tracker_node
+ros2 run tracking_pkg collision_predictor
 ```

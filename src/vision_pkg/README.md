@@ -19,11 +19,12 @@ Version 2 perception pipeline for the autonomous drone stack, designed for Raspb
 - **Model:** `models/yolo11n.onnx`
 
 ### 3. `obstacle_manager` (`src/obstacle_manager.cpp`)
-- **Subscribes:** `/detections` (`drone_interfaces::msg::Detections`)
+- **Subscribes:** `/tracked_objects` (`drone_interfaces::msg::TrackedObjects`)
 - **Publishes:** `/obstacle_detected` (`std_msgs::msg::Bool`)
 - **Parameters:**
   - `min_confidence` (default: `0.5`)
-- **Behavior:** Publishes `true` when any detection with `confidence >= min_confidence` has label `"person"`, `"car"`, or `"bicycle"`.
+  - `min_track_hits` (default: `2`) — consecutive frames a tracked ID must be seen before triggering avoidance (reduces single-frame false detections).
+- **Behavior:** Publishes `true` when any tracked object with `confidence >= min_confidence` and `hits >= min_track_hits` has label `"person"`, `"car"`, or `"bicycle"`.
 
 ## Build & Launch
 
