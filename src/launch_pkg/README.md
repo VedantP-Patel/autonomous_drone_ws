@@ -23,3 +23,8 @@ Or headless:
 ```bash
 ros2 launch launch_pkg gazebo.launch.py gz_args:="-r -s $(ros2 pkg prefix isdc_autonomy)/share/isdc_autonomy/worlds/mars_arena.sdf"
 ```
+
+### Map Visualization (RViz2)
+```bash
+rviz2 -d $(ros2 pkg prefix launch_pkg)/share/launch_pkg/config/drone_map.rviz
+```
