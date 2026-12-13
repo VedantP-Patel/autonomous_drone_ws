@@ -16,6 +16,8 @@ struct Track {
   std::string label;
   double cx;
   double cy;
+  double vx;
+  double vy;
   rclcpp::Time last_seen;
 };
 
@@ -54,6 +56,10 @@ private:
       const double cx = det.x + det.width * 0.5;
       const double cy = det.y + det.height * 0.5;
 
+      const double adaptive_max_dist = std::max(
+        max_dist,
+        static_cast<double>(std::max(det.width, det.height)));
+
       int best_idx = -1;
       double best_dist = std::numeric_limits<double>::max();
 
@@ -62,22 +68,29 @@ private:
           continue;
         }
         const double dist = std::hypot(cx - tracks_[i].cx, cy - tracks_[i].cy);
-        if (dist < max_dist && dist < best_dist) {
+        if (dist < adaptive_max_dist && dist < best_dist) {
           best_dist = dist;
           best_idx = static_cast<int>(i);
         }
       }
 
       int32_t assigned_id;
+      double vx = 0.0;
+      double vy = 0.0;
       if (best_idx >= 0) {
         track_used[best_idx] = true;
+        const double dt = (now - tracks_[best_idx].last_seen).seconds();
+        vx = (cx - tracks_[best_idx].cx) / std::max(dt, 0.001);
+        vy = (cy - tracks_[best_idx].cy) / std::max(dt, 0.001);
+        tracks_[best_idx].vx = vx;
+        tracks_[best_idx].vy = vy;
         tracks_[best_idx].cx = cx;
         tracks_[best_idx].cy = cy;
         tracks_[best_idx].last_seen = now;
         assigned_id = tracks_[best_idx].track_id;
       } else {
         assigned_id = next_track_id_++;
-        tracks_.push_back({assigned_id, det.label, cx, cy, now});
+        tracks_.push_back({assigned_id, det.label, cx, cy, 0.0, 0.0, now});
         track_used.push_back(true);
       }
 
@@ -89,6 +102,10 @@ private:
       tracked.y = det.y;
       tracked.width = det.width;
       tracked.height = det.height;
+      tracked.center_x = static_cast<float>(cx);
+      tracked.center_y = static_cast<float>(cy);
+      tracked.velocity_x = static_cast<float>(vx);
+      tracked.velocity_y = static_cast<float>(vy);
       out_msg.objects.push_back(tracked);
     }
 

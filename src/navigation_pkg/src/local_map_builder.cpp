@@ -1,0 +1,78 @@
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <memory>
+
+#include "rclcpp/rclcpp.hpp"
+#include "nav_msgs/msg/occupancy_grid.hpp"
+#include "nav_msgs/msg/odometry.hpp"
+#include "drone_interfaces/msg/world_objects.hpp"
+
+class LocalMapBuilder : public rclcpp::Node {
+public:
+  LocalMapBuilder() : Node("local_map_builder") {
+    this->declare_parameter("map_size", 40);
+    this->declare_parameter("resolution", 0.5);
+
+    pose_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
+      "/local_pose", 10, [this](const nav_msgs::msg::Odometry & msg) {
+        drone_x_ = msg.pose.pose.position.x;
+        drone_y_ = msg.pose.pose.position.y;
+      });
+
+    world_sub_ = this->create_subscription<drone_interfaces::msg::WorldObjects>(
+      "/world_model", 10,
+      std::bind(&LocalMapBuilder::world_callback, this, std::placeholders::_1));
+
+    map_pub_ = this->create_publisher<nav_msgs::msg::OccupancyGrid>("/local_map", 10);
+
+    RCLCPP_INFO(this->get_logger(), "LocalMapBuilder started, publishing on /local_map");
+  }
+
+private:
+  void world_callback(const drone_interfaces::msg::WorldObjects::SharedPtr msg) {
+    const int size = this->get_parameter("map_size").as_int();
+    const double resolution = this->get_parameter("resolution").as_double();
+
+    const double half_extent = (size * resolution) * 0.5;
+    const double origin_x = drone_x_ - half_extent;
+    const double origin_y = drone_y_ - half_extent;
+
+    nav_msgs::msg::OccupancyGrid grid;
+    grid.header.stamp = this->now();
+    grid.header.frame_id = "odom";
+    grid.info.resolution = static_cast<float>(resolution);
+    grid.info.width = static_cast<uint32_t>(size);
+    grid.info.height = static_cast<uint32_t>(size);
+    grid.info.origin.position.x = origin_x;
+    grid.info.origin.position.y = origin_y;
+    grid.info.origin.orientation.w = 1.0;
+    grid.data.assign(static_cast<size_t>(size * size), 0);
+
+    for (const auto & obj : msg->objects) {
+      const int gx = static_cast<int>(std::floor((obj.x_world - origin_x) / resolution));
+      const int gy = static_cast<int>(std::floor((obj.y_world - origin_y) / resolution));
+      if (gx >= 0 && gx < size && gy >= 0 && gy < size) {
+        const int8_t val = (obj.threat_score >= 0.5f) ? 100 : 75;
+        const size_t idx = static_cast<size_t>(gy * size + gx);
+        grid.data[idx] = std::max(grid.data[idx], val);
+      }
+    }
+
+    map_pub_->publish(grid);
+  }
+
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr pose_sub_;
+  rclcpp::Subscription<drone_interfaces::msg::WorldObjects>::SharedPtr world_sub_;
+  rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr map_pub_;
+
+  double drone_x_ = 0.0;
+  double drone_y_ = 0.0;
+};
+
+int main(int argc, char * argv[]) {
+  rclcpp::init(argc, argv);
+  rclcpp::spin(std::make_shared<LocalMapBuilder>());
+  rclcpp::shutdown();
+  return 0;
+}

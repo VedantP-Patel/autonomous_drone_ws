@@ -17,12 +17,13 @@ public:
   CollisionPredictor() : Node("collision_predictor") {
     this->declare_parameter("growth_rate_threshold", 0.35);
     this->declare_parameter("min_area", 2500.0);
+    this->declare_parameter("speed_threshold", 60.0);
 
     tracked_sub_ = this->create_subscription<drone_interfaces::msg::TrackedObjects>(
       "/tracked_objects", 10,
       std::bind(&CollisionPredictor::tracked_callback, this, std::placeholders::_1));
 
-    risk_pub_ = this->create_publisher<std_msgs::msg::Bool>("/collision_risk", 10);
+    risk_pub_ = this->create_publisher<std_msgs::msg::Bool>("/collision_warning", 10);
 
     RCLCPP_INFO(this->get_logger(), "CollisionPredictor started, listening on /tracked_objects");
   }
@@ -31,6 +32,7 @@ private:
   void tracked_callback(const drone_interfaces::msg::TrackedObjects::SharedPtr msg) {
     const double growth_threshold = this->get_parameter("growth_rate_threshold").as_double();
     const double min_area = this->get_parameter("min_area").as_double();
+    const double speed_threshold = this->get_parameter("speed_threshold").as_double();
     const auto now = this->now();
 
     bool collision_risk = false;
@@ -41,6 +43,8 @@ private:
         continue;
       }
 
+      const double speed = std::hypot(obj.velocity_x, obj.velocity_y);
+
       auto it = history_.find(obj.track_id);
       if (it != history_.end()) {
         const double dt = (now - it->second.last_stamp).seconds();
@@ -48,16 +52,20 @@ private:
           const double rel_growth_rate =
             ((area - it->second.last_area) / it->second.last_area) / dt;
 
-          if (area >= min_area && rel_growth_rate >= growth_threshold) {
+          const bool rapid_growth = (rel_growth_rate >= growth_threshold);
+          const bool fast_moving = (speed >= speed_threshold);
+
+          if (area >= min_area && (rapid_growth || fast_moving)) {
             collision_risk = true;
             RCLCPP_WARN_THROTTLE(
               this->get_logger(),
               *this->get_clock(),
               1000,
-              "Collision risk: %s #%d approaching (growth: %.2f/s)",
+              "Collision risk: %s #%d (growth: %.2f/s, speed: %.1f px/s)",
               obj.label.c_str(),
               obj.track_id,
-              rel_growth_rate);
+              rel_growth_rate,
+              speed);
           }
         }
         it->second.last_area = area;

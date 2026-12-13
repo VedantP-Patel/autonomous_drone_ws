@@ -120,6 +120,11 @@ public:
         obstacle_detected_ = msg.data;
       });
 
+    collision_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+      "/collision_warning", 10, [this](const std_msgs::msg::Bool & msg) {
+        collision_warning_ = msg.data;
+      });
+
     // 20 Hz control loop (50 ms)
     timer_ = this->create_wall_timer(50ms, std::bind(&MissionController::control_loop, this));
   }
@@ -287,7 +292,7 @@ private:
       }
     }
 
-    if (obstacle_detected_ &&
+    if ((obstacle_detected_ || collision_warning_) &&
         state_ != MissionState::LAND &&
         state_ != MissionState::RETURN_HOME &&
         state_ != MissionState::AVOID_OBSTACLE)
@@ -361,7 +366,7 @@ private:
           1000,
           "Obstacle avoidance active.");
 
-        if (!obstacle_detected_) {
+        if (!obstacle_detected_ && !collision_warning_) {
           set_state(resume_state_);
         }
         break;
@@ -417,6 +422,7 @@ private:
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr return_home_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr mission_abort_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr obstacle_sub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr collision_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
   rclcpp::Time hover_start_time_;
   
@@ -445,6 +451,7 @@ private:
   bool received_first_odom_ = false;
   bool received_battery_ = false;
   bool obstacle_detected_ = false;
+  bool collision_warning_ = false;
 };
 
 int main(int argc, char * argv[]) {

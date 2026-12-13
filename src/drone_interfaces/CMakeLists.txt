@@ -15,6 +15,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/MissionState.msg"
   "msg/TrackedObject.msg"
   "msg/TrackedObjects.msg"
+  "msg/WorldObject.msg"
+  "msg/WorldObjects.msg"
   DEPENDENCIES builtin_interfaces
 )
 

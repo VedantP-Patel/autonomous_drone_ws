@@ -13,7 +13,7 @@ Version 3 object tracking and collision prediction package.
 
 ### 2. `collision_predictor` (`src/collision_predictor.cpp`)
 - **Subscribes:** `/tracked_objects` (`drone_interfaces::msg::TrackedObjects`)
-- **Publishes:** `/collision_risk` (`std_msgs::msg::Bool`)
+- **Publishes:** `/collision_warning` (`std_msgs::msg::Bool`)
 - **Parameters:**
   - `growth_rate_threshold` (default: `0.35` /s) — relative bounding-box area growth rate threshold to flag an approaching object.
   - `min_area` (default: `2500.0` px²) — minimum bounding-box area before flagging collision risk.
