@@ -273,7 +273,7 @@ def run_suite() -> int:
             [
                 'ros2', 'run', 'ros_gz_bridge', 'parameter_bridge',
                 '/odom@nav_msgs/msg/Odometry[gz.msgs.Odometry',
-                '/cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist',
+                '/gz_cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist',
                 '/camera/image_raw@sensor_msgs/msg/Image[gz.msgs.Image',
             ],
             stdout=subprocess.DEVNULL,

@@ -12,6 +12,7 @@ find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(drone_interfaces REQUIRED)
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
@@ -37,9 +38,22 @@ target_link_libraries(mission_controller PUBLIC
 add_executable(mock_drone src/mock_drone.cpp)
 target_link_libraries(mock_drone PUBLIC rclcpp::rclcpp ${geometry_msgs_TARGETS} ${nav_msgs_TARGETS})
 
+add_executable(twist_relay src/twist_relay.cpp)
+target_link_libraries(twist_relay PUBLIC rclcpp::rclcpp ${geometry_msgs_TARGETS})
+
+add_executable(moving_obstacle src/moving_obstacle.cpp)
+target_link_libraries(moving_obstacle PUBLIC
+  rclcpp::rclcpp
+  ${geometry_msgs_TARGETS}
+  ${nav_msgs_TARGETS}
+  ${drone_interfaces_TARGETS}
+)
+
 install(TARGETS
   mission_controller
   mock_drone
+  twist_relay
+  moving_obstacle
   DESTINATION lib/${PROJECT_NAME}
 )
 

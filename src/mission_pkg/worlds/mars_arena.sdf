@@ -14,56 +14,145 @@
 
     <!-- Lighting -->
     <light type="directional" name="sun">
-      <pose>0 0 10 0 0 0</pose>
-      <diffuse>0.8 0.8 0.8 1</diffuse>
-      <direction>-0.5 0.1 -0.9</direction>
+      <pose>0 0 15 0 0 0</pose>
+      <diffuse>0.9 0.9 0.9 1</diffuse>
+      <specular>0.3 0.3 0.3 1</specular>
+      <direction>-0.4 0.2 -0.9</direction>
     </light>
 
-    <!-- Ground Plane -->
+    <!-- Arena Floor (20m x 20m) -->
     <model name="ground_plane">
       <static>true</static>
       <link name="link">
         <collision name="collision"><geometry><plane><normal>0 0 1</normal></plane></geometry></collision>
-        <visual name="visual"><geometry><plane><normal>0 0 1</normal><size>50 50</size></plane></geometry></visual>
+        <visual name="visual">
+          <geometry><plane><normal>0 0 1</normal><size>20 20</size></plane></geometry>
+          <material><ambient>0.22 0.24 0.28 1</ambient><diffuse>0.22 0.24 0.28 1</diffuse></material>
+        </visual>
       </link>
     </model>
 
-    <!-- Arena Obstacles -->
+    <!-- Perimeter Arena Walls (20m x 20m) -->
+    <model name="wall_north">
+      <static>true</static>
+      <pose>0 10 1.5 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><box><size>20.4 0.4 3.0</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>20.4 0.4 3.0</size></box></geometry>
+          <material><ambient>0.35 0.38 0.42 1</ambient><diffuse>0.35 0.38 0.42 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_south">
+      <static>true</static>
+      <pose>0 -10 1.5 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><box><size>20.4 0.4 3.0</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>20.4 0.4 3.0</size></box></geometry>
+          <material><ambient>0.35 0.38 0.42 1</ambient><diffuse>0.35 0.38 0.42 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_east">
+      <static>true</static>
+      <pose>10 0 1.5 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><box><size>0.4 20.0 3.0</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>0.4 20.0 3.0</size></box></geometry>
+          <material><ambient>0.35 0.38 0.42 1</ambient><diffuse>0.35 0.38 0.42 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_west">
+      <static>true</static>
+      <pose>-10 0 1.5 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><box><size>0.4 20.0 3.0</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>0.4 20.0 3.0</size></box></geometry>
+          <material><ambient>0.35 0.38 0.42 1</ambient><diffuse>0.35 0.38 0.42 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Permanent Arena Obstacles -->
     <model name="obstacle_pillar_1">
       <static>true</static>
-      <pose>2.5 0.0 1.0 0 0 0</pose>
+      <pose>2.5 1.5 1.25 0 0 0</pose>
       <link name="link">
-        <collision name="collision"><geometry><cylinder><radius>0.3</radius><length>2.0</length></cylinder></geometry></collision>
-        <visual name="visual">
-          <geometry><cylinder><radius>0.3</radius><length>2.0</length></cylinder></geometry>
-          <material><ambient>0.8 0.2 0.2 1</ambient><diffuse>0.8 0.2 0.2 1</diffuse></material>
+        <collision name="c"><geometry><cylinder><radius>0.35</radius><length>2.5</length></cylinder></geometry></collision>
+        <visual name="v">
+          <geometry><cylinder><radius>0.35</radius><length>2.5</length></cylinder></geometry>
+          <material><ambient>0.85 0.25 0.2 1</ambient><diffuse>0.85 0.25 0.2 1</diffuse></material>
         </visual>
       </link>
     </model>
 
     <model name="obstacle_pillar_2">
       <static>true</static>
-      <pose>5.0 1.5 1.0 0 0 0</pose>
+      <pose>6.5 1.5 1.25 0 0 0</pose>
       <link name="link">
-        <collision name="collision"><geometry><box><size>0.6 0.6 2.0</size></box></geometry></collision>
-        <visual name="visual">
-          <geometry><box><size>0.6 0.6 2.0</size></box></geometry>
-          <material><ambient>0.2 0.6 0.8 1</ambient><diffuse>0.2 0.6 0.8 1</diffuse></material>
+        <collision name="c"><geometry><box><size>0.8 0.8 2.5</size></box></geometry></collision>
+        <visual name="v">
+          <geometry><box><size>0.8 0.8 2.5</size></box></geometry>
+          <material><ambient>0.2 0.6 0.85 1</ambient><diffuse>0.2 0.6 0.85 1</diffuse></material>
         </visual>
       </link>
     </model>
 
-    <!-- Simple Drone Model -->
+    <model name="obstacle_pillar_3">
+      <static>true</static>
+      <pose>2.5 4.5 1.25 0 0 0</pose>
+      <link name="link">
+        <collision name="c"><geometry><cylinder><radius>0.35</radius><length>2.5</length></cylinder></geometry></collision>
+        <visual name="v">
+          <geometry><cylinder><radius>0.35</radius><length>2.5</length></cylinder></geometry>
+          <material><ambient>0.25 0.75 0.35 1</ambient><diffuse>0.25 0.75 0.35 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Moving Person / Dynamic Obstacle -->
+    <model name="moving_person">
+      <pose>3.5 -1.5 0.9 0 0 0</pose>
+      <link name="link">
+        <gravity>false</gravity>
+        <inertial>
+          <mass>5.0</mass>
+          <inertia><ixx>0.5</ixx><iyy>0.5</iyy><izz>0.5</izz></inertia>
+        </inertial>
+        <collision name="c"><geometry><cylinder><radius>0.28</radius><length>1.8</length></cylinder></geometry></collision>
+        <visual name="body">
+          <geometry><cylinder><radius>0.28</radius><length>1.8</length></cylinder></geometry>
+          <material><ambient>0.95 0.75 0.1 1</ambient><diffuse>0.95 0.75 0.1 1</diffuse></material>
+        </visual>
+      </link>
+      <plugin filename="gz-sim-velocity-control-system" name="gz::sim::systems::VelocityControl">
+        <topic>/moving_person_cmd_vel</topic>
+      </plugin>
+    </model>
+
+    <!-- Autonomous Drone Model -->
     <model name="isdc_drone">
-      <pose>0 0 0.1 0 0 0</pose>
+      <pose>0 0 0.15 0 0 0</pose>
       <link name="base_link">
         <gravity>false</gravity>
-        <inertial><mass>1.5</mass></inertial>
-        <visual name="visual"><geometry><box><size>0.35 0.35 0.1</size></box></geometry></visual>
-        <collision name="collision"><geometry><box><size>0.35 0.35 0.1</size></box></geometry></collision>
+        <inertial>
+          <mass>1.5</mass>
+          <inertia><ixx>0.03</ixx><iyy>0.03</iyy><izz>0.05</izz></inertia>
+        </inertial>
+        <visual name="body">
+          <geometry><box><size>0.4 0.4 0.1</size></box></geometry>
+          <material><ambient>0.1 0.1 0.12 1</ambient><diffuse>0.1 0.1 0.12 1</diffuse></material>
+        </visual>
+        <visual name="nose">
+          <pose>0.22 0 0 0 0 0</pose>
+          <geometry><box><size>0.1 0.15 0.06</size></box></geometry>
+          <material><ambient>0.1 0.8 0.9 1</ambient><diffuse>0.1 0.8 0.9 1</diffuse></material>
+        </visual>
+        <collision name="collision"><geometry><box><size>0.4 0.4 0.1</size></box></geometry></collision>
 
         <sensor name="front_camera" type="camera">
-          <pose>0.2 0 0 0 0 0</pose>
+          <pose>0.25 0 0 0 0 0</pose>
           <update_rate>30</update_rate>
           <topic>/camera/image_raw</topic>
           <camera>
@@ -81,14 +170,15 @@
         </sensor>
       </link>
 
-      <!-- Accepts /cmd_vel and outputs /odom -->
+      <!-- Accepts /gz_cmd_vel and outputs 3D /odom -->
       <plugin filename="gz-sim-velocity-control-system" name="gz::sim::systems::VelocityControl">
-        <topic>/cmd_vel</topic>
+        <topic>/gz_cmd_vel</topic>
       </plugin>
       <plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
         <odom_topic>/odom</odom_topic>
         <odom_frame>odom</odom_frame>
         <robot_base_frame>base_link</robot_base_frame>
+        <dimensions>3</dimensions>
       </plugin>
     </model>
   </world>
