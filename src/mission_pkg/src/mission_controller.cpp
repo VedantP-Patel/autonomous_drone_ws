@@ -4,6 +4,7 @@
 #include <memory>
 #include <vector>
 #include "rclcpp/rclcpp.hpp"
+#include "geometry_msgs/msg/point.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "sensor_msgs/msg/battery_state.hpp"
@@ -56,6 +57,7 @@ class MissionController : public rclcpp::Node {
 public:
   MissionController()
   : Node("mission_controller"),
+    last_avoid_time_(this->now() - rclcpp::Duration::from_seconds(10.0)),
     state_(MissionState::TAKEOFF),
     resume_state_(MissionState::TAKEOFF)
   {
@@ -123,6 +125,11 @@ public:
     collision_sub_ = this->create_subscription<std_msgs::msg::Bool>(
       "/collision_warning", 10, [this](const std_msgs::msg::Bool & msg) {
         collision_warning_ = msg.data;
+      });
+
+    avoid_offset_sub_ = this->create_subscription<geometry_msgs::msg::Point>(
+      "/avoidance_offset", 10, [this](const geometry_msgs::msg::Point & msg) {
+        avoidance_offset_ = msg;
       });
 
     // 20 Hz control loop (50 ms)
@@ -314,9 +321,21 @@ private:
     if ((obstacle_detected_ || collision_warning_) &&
         state_ != MissionState::LAND &&
         state_ != MissionState::RETURN_HOME &&
-        state_ != MissionState::AVOID_OBSTACLE)
+        state_ != MissionState::AVOID_OBSTACLE &&
+        (this->now() - last_avoid_time_).seconds() > 3.0)
     {
       resume_state_ = state_;
+      const double ox = avoidance_offset_.x;
+      const double oy = (avoidance_offset_.y != 0.0 || avoidance_offset_.z != 0.0)
+        ? avoidance_offset_.y
+        : 2.0;  // Default lateral sidestep if no planner offset received yet
+      const double oz = avoidance_offset_.z;
+      const double cos_y = std::cos(current_yaw_);
+      const double sin_y = std::sin(current_yaw_);
+      avoid_target_.x = current_x_ + (ox * cos_y - oy * sin_y);
+      avoid_target_.y = current_y_ + (ox * sin_y + oy * cos_y);
+      avoid_target_.z = std::max(1.0, current_z_ + oz);
+      has_avoid_target_ = true;
       set_state(MissionState::AVOID_OBSTACLE);
     }
 
@@ -374,18 +393,22 @@ private:
       }
 
       case MissionState::AVOID_OBSTACLE: {
-        cmd.twist.linear.x = 0.0;
-        cmd.twist.linear.y = 0.0;
-        cmd.twist.linear.z = 0.0;
-        cmd.twist.angular.z = 0.0;
-
         RCLCPP_INFO_THROTTLE(
           this->get_logger(),
           *this->get_clock(),
           1000,
-          "Obstacle avoidance active.");
+          "Avoiding obstacle toward (%.1f, %.1f, %.1f)...",
+          avoid_target_.x, avoid_target_.y, avoid_target_.z);
 
         if (!obstacle_detected_ && !collision_warning_) {
+          has_avoid_target_ = false;
+          set_state(resume_state_);
+        } else if (has_avoid_target_ &&
+                   fly_toward(avoid_target_, params_.waypoint_tolerance, cmd))
+        {
+          RCLCPP_INFO(this->get_logger(), "Reached avoidance waypoint! Resuming mission.");
+          last_avoid_time_ = this->now();
+          has_avoid_target_ = false;
           set_state(resume_state_);
         }
         break;
@@ -442,8 +465,10 @@ private:
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr mission_abort_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr obstacle_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr collision_sub_;
+  rclcpp::Subscription<geometry_msgs::msg::Point>::SharedPtr avoid_offset_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
   rclcpp::Time hover_start_time_;
+  rclcpp::Time last_avoid_time_;
   
   // Old Watch Dog Parameters
   rclcpp::Time last_odom_time_;
@@ -453,6 +478,8 @@ private:
   MissionState resume_state_;
   ControllerParams params_{};
   Waypoint home_{0.0, 0.0, 2.0};
+  Waypoint avoid_target_{0.0, 0.0, 2.0};
+  geometry_msgs::msg::Point avoidance_offset_{};
   double battery_percent_ = 100.0;
   std::vector<Waypoint> waypoints_ = {
     {5.0, 0.0, 2.0},
@@ -471,6 +498,7 @@ private:
   bool received_battery_ = false;
   bool obstacle_detected_ = false;
   bool collision_warning_ = false;
+  bool has_avoid_target_ = false;
 };
 
 int main(int argc, char * argv[]) {
