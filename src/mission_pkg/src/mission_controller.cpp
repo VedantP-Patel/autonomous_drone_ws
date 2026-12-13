@@ -183,15 +183,34 @@ private:
     double error_x = target.x - current_x_;
     double error_y = target.y - current_y_;
     double error_z = target.z - current_z_;
+    double horiz_dist = std::hypot(error_x, error_y);
 
-    // Point the nose toward the target
-    double target_yaw = std::atan2(error_y, error_x);
-    double yaw_error = normalize_angle(target_yaw - current_yaw_);
-
-    cmd.twist.linear.x = std::clamp(params_.kp * error_x, -params_.max_speed, params_.max_speed);
-    cmd.twist.linear.y = std::clamp(params_.kp * error_y, -params_.max_speed, params_.max_speed);
     cmd.twist.linear.z = std::clamp(params_.kp * error_z, -params_.max_speed, params_.max_speed);
-    cmd.twist.angular.z = std::clamp(params_.kp_yaw * yaw_error, -params_.max_yaw_rate, params_.max_yaw_rate);
+
+    // Transform world error into drone body frame (forward = +x, left = +y)
+    const double cos_y = std::cos(current_yaw_);
+    const double sin_y = std::sin(current_yaw_);
+    const double body_ex = error_x * cos_y + error_y * sin_y;
+    const double body_ey = -error_x * sin_y + error_y * cos_y;
+
+    if (horiz_dist > 0.3) {
+      double target_yaw = std::atan2(error_y, error_x);
+      double yaw_error = normalize_angle(target_yaw - current_yaw_);
+      cmd.twist.angular.z = std::clamp(params_.kp_yaw * yaw_error, -params_.max_yaw_rate, params_.max_yaw_rate);
+
+      // Align nose toward waypoint first before translating
+      if (std::abs(yaw_error) > 0.15) {
+        cmd.twist.linear.x = 0.0;
+        cmd.twist.linear.y = 0.0;
+      } else {
+        cmd.twist.linear.x = std::clamp(params_.kp * body_ex, -params_.max_speed, params_.max_speed);
+        cmd.twist.linear.y = std::clamp(params_.kp * body_ey, -params_.max_speed, params_.max_speed);
+      }
+    } else {
+      cmd.twist.angular.z = 0.0;
+      cmd.twist.linear.x = std::clamp(params_.kp * body_ex, -params_.max_speed, params_.max_speed);
+      cmd.twist.linear.y = std::clamp(params_.kp * body_ey, -params_.max_speed, params_.max_speed);
+    }
 
     return std::abs(error_x) < tolerance &&
            std::abs(error_y) < tolerance &&

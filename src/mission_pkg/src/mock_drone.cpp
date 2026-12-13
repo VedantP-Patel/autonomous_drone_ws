@@ -22,8 +22,10 @@ public:
 
     timer_ = this->create_wall_timer(20ms, [this]() {
       const double dt = 0.02;  // 50 Hz
-      x_ += vx_ * dt;
-      y_ += vy_ * dt;
+      const double cos_y = std::cos(yaw_);
+      const double sin_y = std::sin(yaw_);
+      x_ += (vx_ * cos_y - vy_ * sin_y) * dt;
+      y_ += (vx_ * sin_y + vy_ * cos_y) * dt;
       z_ = std::max(0.0, z_ + vz_ * dt);  // Ground floor at z = 0
       yaw_ += vyaw_ * dt;
 

@@ -200,8 +200,8 @@ def run_suite() -> int:
             spin_for(node, 0.2)
         check('Test 3: Resume Mission', node.behavior == 'FOLLOW_MISSION', f'behavior={node.behavior}')
 
-        # Wait for Test 5: Complete Mission
-        for _ in range(85):
+        # Wait for Test 5: Complete Mission (includes yaw-alignment turns)
+        for _ in range(125):
             node.bat_pub.publish(bat)
             spin_for(node, 0.2)
 
@@ -220,10 +220,10 @@ def run_suite() -> int:
         subprocess.Popen(['ros2', 'run', 'isdc_autonomy', 'mission_controller'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
     ]
     try:
-        spin_for(node, 1.2)
+        spin_for(node, 2.0)
         bat.percentage = 0.10
         w = Bool(data=True)
-        for _ in range(8):
+        for _ in range(12):
             node.warn_pub.publish(w)
             node.bat_pub.publish(bat)
             spin_for(node, 0.15)
