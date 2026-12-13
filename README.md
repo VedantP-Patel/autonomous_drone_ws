@@ -79,9 +79,14 @@ Camera ──> camera_node ──(/camera/image_raw, 30 Hz)──> detector_node
 
 ## Quick Start
 
-### Launch Mission Control + Mock Drone
+### Launch Full Simulation (Mock Drone)
 ```bash
-ros2 launch isdc_autonomy mission.launch.py
+ros2 launch launch_pkg simulation.launch.py
+```
+
+### Launch Gazebo Sim (`mars_arena.sdf` + `ros_gz_bridge` + Autonomy)
+```bash
+ros2 launch launch_pkg gazebo.launch.py
 ```
 
 ### Launch Vision Pipeline
