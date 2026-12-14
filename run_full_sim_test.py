@@ -147,7 +147,7 @@ def run_suite() -> int:
         subprocess.Popen(['ros2', 'run', 'isdc_autonomy', 'mock_drone'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
         subprocess.Popen([
             'ros2', 'run', 'isdc_autonomy', 'mission_controller',
-            '--ros-args', '-p', 'max_speed:=2.5', '-p', 'hover_duration:=0.4',
+            '--ros-args', '-p', 'max_speed:=8.0', '-p', 'hover_duration:=0.4',
         ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
     ]
 
@@ -200,8 +200,8 @@ def run_suite() -> int:
             spin_for(node, 0.2)
         check('Test 3: Resume Mission', node.behavior == 'FOLLOW_MISSION', f'behavior={node.behavior}')
 
-        # Wait for Test 5: Complete Mission (includes yaw-alignment turns)
-        for _ in range(125):
+        # Wait for Test 5: Complete Mission (diagonal corners across 25x25m arena)
+        for _ in range(150):
             node.bat_pub.publish(bat)
             spin_for(node, 0.2)
 

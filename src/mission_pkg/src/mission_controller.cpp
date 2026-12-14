@@ -482,10 +482,10 @@ private:
   geometry_msgs::msg::Point avoidance_offset_{};
   double battery_percent_ = 100.0;
   std::vector<Waypoint> waypoints_ = {
-    {5.0, 0.0, 2.0},
-    {5.0, 3.0, 2.0},
-    {0.0, 3.0, 2.0},
-    {0.0, 0.0, 2.0}
+    {9.0, 9.0, 2.5},    // Opposite corner (NE)
+    {-9.0, 9.0, 2.5},   // Adjacent corner (NW)
+    {9.0, -9.0, 2.5},   // Opposite corner (SE)
+    {0.0, 0.0, 2.5}     // Center / Home
   };
   size_t current_wp_idx_ = 0;
 
