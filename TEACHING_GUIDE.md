@@ -1,8 +1,89 @@
 # Complete Teaching Guide: `autonomous_drone_ws` (Zero to Full Autonomy)
 
-Welcome! This guide walks you through **everything** in `autonomous_drone_ws`—the robotics theory, math, coordinate frames, ROS 2 plumbing, hardware wiring (**Pixhawk 6C Mini + Raspberry Pi 4B + Dual Monocular Cameras + ESP32**), and every C++ node in the repository.
+Welcome! This guide walks you through **everything** in `autonomous_drone_ws`—the exact order to read the code, the visual graph showing how every node connects, the robotics math, coordinate frames, ROS 2 plumbing, and hardware setup (**Pixhawk 6C Mini + Raspberry Pi 4B + Dual Monocular Cameras + ESP32**).
 
-Read it top-to-bottom once for the big picture, then open the linked C++ files side-by-side as you study each module.
+---
+
+## 0. Step-by-Step Study Order & Visual Graph (Read Files in This Exact Order!)
+
+Never start with the biggest file (`mission_controller.cpp`) first! Follow these **5 stages** from smallest/simplest to largest so every new file builds naturally on the previous one.
+
+```mermaid
+flowchart TD
+  subgraph S1["Stage 1: Basics & Vocabulary (Start Here)"]
+    F1["1. twist_relay.cpp (27 lines: simplest sub->pub)"]
+    F2["2. mock_drone.cpp (57 lines: timer + body->world math)"]
+    F3["3. camera_node.cpp (54 lines: image messages)"]
+    F4["4. drone_interfaces/msg/*.msg (all 7 message types)"]
+    F1 --> F2 --> F3 --> F4
+  end
+
+  subgraph S2["Stage 2: Dual-Monocular Vision & Tracking"]
+    F5["5. detector_node.cpp (OpenCV / YOLO boxes)"]
+    F6["6. tracker_node.cpp (Kalman Filter + Hungarian IDs)"]
+    F7["7. distance_fusion_node.cpp (k/h + threat score)"]
+    F8["8. front_flow_node.cpp (PyrLK Optical Flow TTC)"]
+    F9["9. downward_vision_node.cpp (Flow Odom + ArUco)"]
+    F10["10. obstacle_manager & collision_predictor"]
+    F5 --> F6 --> F7 --> F10
+    F8 --> F10
+    F9 --> F10
+  end
+
+  subgraph S3["Stage 3: World Memory, Costmap & A* Planning"]
+    F11["11. world_model_node.cpp (15s wall memory in odom)"]
+    F12["12. occupancy_manager & local_map_builder (Costmap)"]
+    F13["13. behavior_manager & avoidance_planner"]
+    F14["14. path_planner.cpp (Weighted A* + LoS smoother)"]
+    F11 --> F12 --> F14
+    F13 --> F14
+  end
+
+  subgraph S4["Stage 4: Flight Brain & Gazebo World"]
+    F15["15. mission_controller.cpp (FSM, Pursuit, Watchdogs)"]
+    F16["16. moving_obstacle.cpp & mars_arena.sdf"]
+    F17["17. state_estimator.cpp & path_executor.cpp"]
+    F15 --> F16 --> F17
+  end
+
+  subgraph S5["Stage 5: Real Hardware, Launches & Tests"]
+    F18["18. ardupilot_mavros_bridge.cpp (ArduPilot HAL)"]
+    F19["19. px4_offboard_bridge.cpp (PX4 uXRCE-DDS HAL)"]
+    F20["20. esp32_microros.ino (LEDs, Servo, Watchdog)"]
+    F21["21. launch_pkg/launch/*.launch.py"]
+    F22["22. system_tests/*.cpp & run_full_sim_test.py"]
+    F18 --> F19 --> F20 --> F21 --> F22
+  end
+
+  S1 --> S2 --> S3 --> S4 --> S5
+```
+
+### Exact File-by-File Reading Checklist
+
+| Step | File | What You Will Learn Here |
+| :---: | :--- | :--- |
+| **1** | [twist_relay.cpp](file:///home/vedan/autonomous_drone_ws/src/mission_pkg/src/twist_relay.cpp) | Simplest possible ROS 2 node: 1 subscriber, 1 publisher, callback lambda. |
+| **2** | [mock_drone.cpp](file:///home/vedan/autonomous_drone_ws/src/mission_pkg/src/mock_drone.cpp) | `create_wall_timer`, body-to-world `cos/sin` rotation, quaternion encoding. |
+| **3** | [camera_node.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/camera_node.cpp) | ROS 2 parameters (`declare_parameter`) and `sensor_msgs/Image` layout. |
+| **4** | [Detection.msg](file:///home/vedan/autonomous_drone_ws/src/drone_interfaces/msg/Detection.msg), [TrackedObject.msg](file:///home/vedan/autonomous_drone_ws/src/drone_interfaces/msg/TrackedObject.msg), [FlowStatus.msg](file:///home/vedan/autonomous_drone_ws/src/drone_interfaces/msg/FlowStatus.msg), [WorldObject.msg](file:///home/vedan/autonomous_drone_ws/src/drone_interfaces/msg/WorldObject.msg), [MissionState.msg](file:///home/vedan/autonomous_drone_ws/src/drone_interfaces/msg/MissionState.msg) | All custom messages passed between nodes (read `.msg` files + `Detections`/`TrackedObjects`/`WorldObjects` wrappers). |
+| **5** | [detector_node.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/detector_node.cpp) | `cv_bridge`, `SensorDataQoS()`, HSV contour segmentation, OpenCV DNN ONNX inference. |
+| **6** | [tracker_node.cpp](file:///home/vedan/autonomous_drone_ws/src/tracking_pkg/src/tracker_node.cpp) | 2D Kalman Filter (`predict`/`update`) + Hungarian bipartite assignment. |
+| **7** | [distance_fusion_node.cpp](file:///home/vedan/autonomous_drone_ws/src/navigation_pkg/src/distance_fusion_node.cpp) | Monocular pinhole `k / height` distance & closing-rate threat scoring. |
+| **8** | [front_flow_node.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/front_flow_node.cpp) | Shi-Tomasi corners + PyrLK optical flow, gyro subtraction, Focus-of-Expansion `TTC`, L/R flow balancing. |
+| **9** | [downward_vision_node.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/downward_vision_node.cpp) | Barometer-scaled ground optical flow (`/visual_odom`) + `DICT_4X4_50` ArUco pad detection. |
+| **10** | [obstacle_manager.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/obstacle_manager.cpp) & [collision_predictor.cpp](file:///home/vedan/autonomous_drone_ws/src/tracking_pkg/src/collision_predictor.cpp) | Multi-hit debouncing, timer watchdogs, bbox growth looming, and 3D CPA collision math. |
+| **11** | [world_model_node.cpp](file:///home/vedan/autonomous_drone_ws/src/world_model_pkg/src/world_model_node.cpp) | Projecting 2D image + distance into `odom` world coordinates, `15s` static wall memory. |
+| **12** | [occupancy_manager.cpp](file:///home/vedan/autonomous_drone_ws/src/world_model_pkg/src/occupancy_manager.cpp) & [local_map_builder.cpp](file:///home/vedan/autonomous_drone_ws/src/navigation_pkg/src/local_map_builder.cpp) | `120x120` `OccupancyGrid`, C-space robot-radius & soft-cost inflation. |
+| **13** | [behavior_manager.cpp](file:///home/vedan/autonomous_drone_ws/src/planning_pkg/src/behavior_manager.cpp) & [avoidance_planner.cpp](file:///home/vedan/autonomous_drone_ws/src/planning_pkg/src/avoidance_planner.cpp) | Priority safety arbitration (Battery > Tracked > Flow > Collision) + `0.6s` dwell hysteresis. |
+| **14** | [path_planner.cpp](file:///home/vedan/autonomous_drone_ws/src/planning_pkg/src/path_planner.cpp) | 8-connected weighted A\*, Bresenham line-of-sight smoothing, 15% replan hysteresis. |
+| **15** | [mission_controller.cpp](file:///home/vedan/autonomous_drone_ws/src/mission_pkg/src/mission_controller.cpp) | 6-state FSM, forward lookahead pursuit, coupled yaw+translation, failsafe watchdogs, `tf2` broadcaster. |
+| **16** | [moving_obstacle.cpp](file:///home/vedan/autonomous_drone_ws/src/mission_pkg/src/moving_obstacle.cpp) & [mars_arena.sdf](file:///home/vedan/autonomous_drone_ws/src/mission_pkg/worlds/mars_arena.sdf) | Gazebo SDF world, `Part2.STL` CAD mesh, ArUco pad tiles, dual cameras, IMU, actor driver. |
+| **17** | [state_estimator.cpp](file:///home/vedan/autonomous_drone_ws/src/navigation_pkg/src/state_estimator.cpp) & [path_executor.cpp](file:///home/vedan/autonomous_drone_ws/src/navigation_pkg/src/path_executor.cpp) | Velocity blending (`odom` + `visual_odom`), IMU yaw alignment, body-frame path follower. |
+| **18** | [ardupilot_mavros_bridge.cpp](file:///home/vedan/autonomous_drone_ws/src/autopilot_bridge_pkg/src/ardupilot_mavros_bridge.cpp) | Pixhawk 6C Mini ArduPilot HAL (`GUIDED`, FLU->ENU, `extended_state`, `LandingTarget`). |
+| **19** | [px4_offboard_bridge.cpp](file:///home/vedan/autonomous_drone_ws/src/autopilot_bridge_pkg/src/px4_offboard_bridge.cpp) | Pixhawk 6C Mini PX4 `uXRCE-DDS` HAL (`OFFBOARD`, FLU->NED `TrajectorySetpoint`, `VehicleLandDetected`). |
+| **20** | [esp32_microros.ino](file:///home/vedan/autonomous_drone_ws/firmware/esp32_microros/esp32_microros.ino) | `micro-ROS` embedded C++ on ESP32 (RGB status LEDs, watchdog buzzer, servo PWM). |
+| **21** | [autonomy.launch.py](file:///home/vedan/autonomous_drone_ws/src/launch_pkg/launch/autonomy.launch.py), [gazebo.launch.py](file:///home/vedan/autonomous_drone_ws/src/launch_pkg/launch/gazebo.launch.py), [simulation.launch.py](file:///home/vedan/autonomous_drone_ws/src/launch_pkg/launch/simulation.launch.py), [ardupilot_autonomy.launch.py](file:///home/vedan/autonomous_drone_ws/src/launch_pkg/launch/ardupilot_autonomy.launch.py), [px4_autonomy.launch.py](file:///home/vedan/autonomous_drone_ws/src/launch_pkg/launch/px4_autonomy.launch.py) | How all nodes, static TF transforms, Gazebo bridges, and hardware drivers launch together. |
+| **22** | [mission_test.cpp](file:///home/vedan/autonomous_drone_ws/src/system_tests/src/mission_test.cpp), [obstacle_test.cpp](file:///home/vedan/autonomous_drone_ws/src/system_tests/src/obstacle_test.cpp), [battery_test.cpp](file:///home/vedan/autonomous_drone_ws/src/system_tests/src/battery_test.cpp), [failsafe_test.cpp](file:///home/vedan/autonomous_drone_ws/src/system_tests/src/failsafe_test.cpp), [run_full_sim_test.py](file:///home/vedan/autonomous_drone_ws/run_full_sim_test.py) | How automated verification tests spin nodes, inject faults, and validate every subsystem. |
 
 ---
 
