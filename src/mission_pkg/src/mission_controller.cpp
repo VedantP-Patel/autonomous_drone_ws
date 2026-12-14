@@ -319,6 +319,7 @@ private:
     }
 
     if ((obstacle_detected_ || collision_warning_) &&
+        state_ != MissionState::TAKEOFF &&
         state_ != MissionState::LAND &&
         state_ != MissionState::RETURN_HOME &&
         state_ != MissionState::AVOID_OBSTACLE &&
@@ -400,15 +401,15 @@ private:
           "Avoiding obstacle toward (%.1f, %.1f, %.1f)...",
           avoid_target_.x, avoid_target_.y, avoid_target_.z);
 
-        if (!obstacle_detected_ && !collision_warning_) {
-          has_avoid_target_ = false;
-          set_state(resume_state_);
-        } else if (has_avoid_target_ &&
-                   fly_toward(avoid_target_, params_.waypoint_tolerance, cmd))
-        {
-          RCLCPP_INFO(this->get_logger(), "Reached avoidance waypoint! Resuming mission.");
+        if (has_avoid_target_) {
+          if (fly_toward(avoid_target_, params_.waypoint_tolerance, cmd)) {
+            RCLCPP_INFO(this->get_logger(), "Reached avoidance waypoint! Resuming mission.");
+            last_avoid_time_ = this->now();
+            has_avoid_target_ = false;
+            set_state(resume_state_);
+          }
+        } else if (!obstacle_detected_ && !collision_warning_) {
           last_avoid_time_ = this->now();
-          has_avoid_target_ = false;
           set_state(resume_state_);
         }
         break;

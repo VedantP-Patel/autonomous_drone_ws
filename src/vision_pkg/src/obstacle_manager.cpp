@@ -7,12 +7,19 @@
 #include "std_msgs/msg/bool.hpp"
 #include "drone_interfaces/msg/tracked_objects.hpp"
 
+struct TrackEntry {
+  int hits;
+  double distance;
+  rclcpp::Time last_seen;
+};
+
 class ObstacleManager : public rclcpp::Node {
 public:
   ObstacleManager() : Node("obstacle_manager") {
     this->declare_parameter("min_confidence", 0.5);
     this->declare_parameter("min_track_hits", 2);
-    this->declare_parameter("max_obstacle_distance", 3.0);
+    this->declare_parameter("max_obstacle_distance", 2.5);
+    this->declare_parameter("track_clear_timeout", 0.5);
 
     tracked_sub_ = this->create_subscription<drone_interfaces::msg::TrackedObjects>(
       "/tracked_objects_enriched", 10,
@@ -28,9 +35,8 @@ private:
     const double min_confidence = this->get_parameter("min_confidence").as_double();
     const int min_track_hits = this->get_parameter("min_track_hits").as_int();
     const double max_dist = this->get_parameter("max_obstacle_distance").as_double();
-
-    std::unordered_map<int32_t, int> current_hits;
-    obstacle_detected_ = false;
+    const double clear_timeout = this->get_parameter("track_clear_timeout").as_double();
+    const auto now = this->now();
 
     for (const auto & obj : msg->objects) {
       if (obj.confidence < min_confidence) {
@@ -44,11 +50,12 @@ private:
           obj.label == "bicycle" ||
           obj.label == "pillar")
       {
-        const int hits = track_hits_[obj.track_id] + 1;
-        current_hits[obj.track_id] = hits;
+        auto & entry = tracks_[obj.track_id];
+        entry.hits += 1;
+        entry.distance = obj.estimated_distance;
+        entry.last_seen = now;
 
-        if (hits >= min_track_hits) {
-          obstacle_detected_ = true;
+        if (entry.hits >= min_track_hits) {
           RCLCPP_WARN_THROTTLE(
             this->get_logger(),
             *this->get_clock(),
@@ -57,12 +64,22 @@ private:
             obj.label.c_str(),
             obj.track_id,
             obj.estimated_distance,
-            hits);
+            entry.hits);
         }
       }
     }
 
-    track_hits_ = std::move(current_hits);
+    obstacle_detected_ = false;
+    for (auto it = tracks_.begin(); it != tracks_.end();) {
+      if ((now - it->second.last_seen).seconds() > clear_timeout) {
+        it = tracks_.erase(it);
+      } else {
+        if (it->second.hits >= min_track_hits) {
+          obstacle_detected_ = true;
+        }
+        ++it;
+      }
+    }
 
     auto out = std_msgs::msg::Bool();
     out.data = obstacle_detected_;
@@ -71,7 +88,7 @@ private:
 
   rclcpp::Subscription<drone_interfaces::msg::TrackedObjects>::SharedPtr tracked_sub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr obstacle_pub_;
-  std::unordered_map<int32_t, int> track_hits_;
+  std::unordered_map<int32_t, TrackEntry> tracks_;
   bool obstacle_detected_ = false;
 };
 
