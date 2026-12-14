@@ -32,44 +32,30 @@
       </link>
     </model>
 
-    <!-- Perimeter Arena Walls (20m x 20m) -->
-    <model name="wall_north">
+    <!-- Custom CAD Arena (Part2.STL: 25000x25000x10010 mm -> 25x25x10.01 m) -->
+    <model name="custom_arena">
       <static>true</static>
-      <pose>0 10 1.5 0 0 0</pose>
+      <pose>-12.5 -12.5 0 0 0 0</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>20.4 0.4 3.0</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>20.4 0.4 3.0</size></box></geometry>
-          <material><ambient>0.35 0.38 0.42 1</ambient><diffuse>0.35 0.38 0.42 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="wall_south">
-      <static>true</static>
-      <pose>0 -10 1.5 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>20.4 0.4 3.0</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>20.4 0.4 3.0</size></box></geometry>
-          <material><ambient>0.35 0.38 0.42 1</ambient><diffuse>0.35 0.38 0.42 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="wall_east">
-      <static>true</static>
-      <pose>10 0 1.5 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>0.4 20.0 3.0</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.4 20.0 3.0</size></box></geometry>
-          <material><ambient>0.35 0.38 0.42 1</ambient><diffuse>0.35 0.38 0.42 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="wall_west">
-      <static>true</static>
-      <pose>-10 0 1.5 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>0.4 20.0 3.0</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.4 20.0 3.0</size></box></geometry>
-          <material><ambient>0.35 0.38 0.42 1</ambient><diffuse>0.35 0.38 0.42 1</diffuse></material>
+        <collision name="collision">
+          <geometry>
+            <mesh>
+              <uri>meshes/Part2.STL</uri>
+              <scale>0.001 0.001 0.001</scale>
+            </mesh>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <mesh>
+              <uri>meshes/Part2.STL</uri>
+              <scale>0.001 0.001 0.001</scale>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>0.42 0.45 0.50 1</ambient>
+            <diffuse>0.42 0.45 0.50 1</diffuse>
+          </material>
         </visual>
       </link>
     </model>
