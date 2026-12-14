@@ -18,6 +18,7 @@ target_link_libraries(mission_test PUBLIC
   rclcpp::rclcpp
   ${geometry_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
+  ${drone_interfaces_TARGETS}
 )
 
 add_executable(obstacle_test src/obstacle_test.cpp)
@@ -32,6 +33,7 @@ target_link_libraries(battery_test PUBLIC
   rclcpp::rclcpp
   ${geometry_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
+  ${drone_interfaces_TARGETS}
 )
 
 add_executable(failsafe_test src/failsafe_test.cpp)

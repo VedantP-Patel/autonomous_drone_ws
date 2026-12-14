@@ -11,6 +11,7 @@
     <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
       <render_engine>ogre2</render_engine>
     </plugin>
+    <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
 
     <!-- Lighting -->
     <light type="directional" name="sun">
@@ -20,15 +21,42 @@
       <direction>-0.4 0.2 -0.9</direction>
     </light>
 
-    <!-- Arena Floor (20m x 20m) -->
+    <!-- Arena Floor (26m x 26m) -->
     <model name="ground_plane">
       <static>true</static>
       <link name="link">
         <collision name="collision"><geometry><plane><normal>0 0 1</normal></plane></geometry></collision>
         <visual name="visual">
-          <geometry><plane><normal>0 0 1</normal><size>20 20</size></plane></geometry>
+          <geometry><plane><normal>0 0 1</normal><size>26 26</size></plane></geometry>
           <material><ambient>0.22 0.24 0.28 1</ambient><diffuse>0.22 0.24 0.28 1</diffuse></material>
         </visual>
+      </link>
+    </model>
+
+    <!-- Visual ArUco Precision Landing Pad (DICT_4X4_50, ID=0, 0.90m marker + quiet zone) -->
+    <model name="landing_pad">
+      <static>true</static>
+      <pose>0 0 0 0 0 0</pose>
+      <link name="link">
+        <visual name="quiet_zone">
+          <pose>0 0 0.002 0 0 0</pose>
+          <geometry><box><size>1.30 1.30 0.004</size></box></geometry>
+          <material><ambient>0.95 0.95 0.95 1</ambient><diffuse>0.95 0.95 0.95 1</diffuse></material>
+        </visual>
+        <visual name="marker_base">
+          <pose>0 0 0.005 0 0 0</pose>
+          <geometry><box><size>0.90 0.90 0.004</size></box></geometry>
+          <material><ambient>0.03 0.03 0.03 1</ambient><diffuse>0.03 0.03 0.03 1</diffuse></material>
+        </visual>
+        <!-- White bits of DICT_4X4_50 ID=0 (row,col in 6x6 grid of 0.15m cells) -->
+        <visual name="c_1_1"><pose>-0.225 0.225 0.008 0 0 0</pose><geometry><box><size>0.15 0.15 0.002</size></box></geometry><material><ambient>0.98 0.98 0.98 1</ambient><diffuse>0.98 0.98 0.98 1</diffuse></material></visual>
+        <visual name="c_1_3"><pose>-0.225 -0.075 0.008 0 0 0</pose><geometry><box><size>0.15 0.15 0.002</size></box></geometry><material><ambient>0.98 0.98 0.98 1</ambient><diffuse>0.98 0.98 0.98 1</diffuse></material></visual>
+        <visual name="c_1_4"><pose>-0.225 -0.225 0.008 0 0 0</pose><geometry><box><size>0.15 0.15 0.002</size></box></geometry><material><ambient>0.98 0.98 0.98 1</ambient><diffuse>0.98 0.98 0.98 1</diffuse></material></visual>
+        <visual name="c_2_2"><pose>-0.075 0.075 0.008 0 0 0</pose><geometry><box><size>0.15 0.15 0.002</size></box></geometry><material><ambient>0.98 0.98 0.98 1</ambient><diffuse>0.98 0.98 0.98 1</diffuse></material></visual>
+        <visual name="c_2_4"><pose>-0.075 -0.225 0.008 0 0 0</pose><geometry><box><size>0.15 0.15 0.002</size></box></geometry><material><ambient>0.98 0.98 0.98 1</ambient><diffuse>0.98 0.98 0.98 1</diffuse></material></visual>
+        <visual name="c_3_3"><pose>0.075 -0.075 0.008 0 0 0</pose><geometry><box><size>0.15 0.15 0.002</size></box></geometry><material><ambient>0.98 0.98 0.98 1</ambient><diffuse>0.98 0.98 0.98 1</diffuse></material></visual>
+        <visual name="c_3_4"><pose>0.075 -0.225 0.008 0 0 0</pose><geometry><box><size>0.15 0.15 0.002</size></box></geometry><material><ambient>0.98 0.98 0.98 1</ambient><diffuse>0.98 0.98 0.98 1</diffuse></material></visual>
+        <visual name="c_4_3"><pose>0.225 -0.075 0.008 0 0 0</pose><geometry><box><size>0.15 0.15 0.002</size></box></geometry><material><ambient>0.98 0.98 0.98 1</ambient><diffuse>0.98 0.98 0.98 1</diffuse></material></visual>
       </link>
     </model>
 
@@ -137,10 +165,17 @@
         </visual>
         <collision name="collision"><geometry><box><size>0.4 0.4 0.1</size></box></geometry></collision>
 
+        <sensor name="imu_sensor" type="imu">
+          <always_on>1</always_on>
+          <update_rate>100</update_rate>
+          <topic>/imu/data</topic>
+        </sensor>
+
+        <!-- Front Monocular RGB Camera (no depth, no LiDAR) -->
         <sensor name="front_camera" type="camera">
           <pose>0.25 0 0 0 0 0</pose>
           <update_rate>30</update_rate>
-          <topic>/camera/image_raw</topic>
+          <topic>/camera/front/image_raw</topic>
           <camera>
             <horizontal_fov>1.047</horizontal_fov>
             <image>
@@ -151,6 +186,25 @@
             <clip>
               <near>0.1</near>
               <far>50.0</far>
+            </clip>
+          </camera>
+        </sensor>
+
+        <!-- Downward Monocular RGB Camera (optical flow + ArUco precision landing) -->
+        <sensor name="downward_camera" type="camera">
+          <pose>0 0 -0.06 0 1.5707963 0</pose>
+          <update_rate>30</update_rate>
+          <topic>/camera/downward/image_raw</topic>
+          <camera>
+            <horizontal_fov>1.047</horizontal_fov>
+            <image>
+              <width>320</width>
+              <height>240</height>
+              <format>R8G8B8</format>
+            </image>
+            <clip>
+              <near>0.05</near>
+              <far>30.0</far>
             </clip>
           </camera>
         </sensor>

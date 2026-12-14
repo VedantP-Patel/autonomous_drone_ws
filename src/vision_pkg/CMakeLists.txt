@@ -7,6 +7,10 @@ endif()
 
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(cv_bridge REQUIRED)
+find_package(OpenCV REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(drone_interfaces REQUIRED)
@@ -20,8 +24,31 @@ target_link_libraries(camera_node PUBLIC
 add_executable(detector_node src/detector_node.cpp)
 target_link_libraries(detector_node PUBLIC
   rclcpp::rclcpp
+  cv_bridge::cv_bridge
+  ${OpenCV_LIBRARIES}
   ${sensor_msgs_TARGETS}
   ${drone_interfaces_TARGETS}
+)
+
+add_executable(front_flow_node src/front_flow_node.cpp)
+target_link_libraries(front_flow_node PUBLIC
+  rclcpp::rclcpp
+  cv_bridge::cv_bridge
+  ${OpenCV_LIBRARIES}
+  ${nav_msgs_TARGETS}
+  ${sensor_msgs_TARGETS}
+  ${std_msgs_TARGETS}
+  ${drone_interfaces_TARGETS}
+)
+
+add_executable(downward_vision_node src/downward_vision_node.cpp)
+target_link_libraries(downward_vision_node PUBLIC
+  rclcpp::rclcpp
+  cv_bridge::cv_bridge
+  ${OpenCV_LIBRARIES}
+  ${geometry_msgs_TARGETS}
+  ${nav_msgs_TARGETS}
+  ${sensor_msgs_TARGETS}
 )
 
 add_executable(obstacle_manager src/obstacle_manager.cpp)
@@ -34,6 +61,8 @@ target_link_libraries(obstacle_manager PUBLIC
 install(TARGETS
   camera_node
   detector_node
+  front_flow_node
+  downward_vision_node
   obstacle_manager
   DESTINATION lib/${PROJECT_NAME}
 )

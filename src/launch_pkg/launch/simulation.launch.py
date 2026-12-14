@@ -21,6 +21,10 @@ def generate_launch_description():
             output='screen'
         ),
         IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(autonomy_launch)
+            PythonLaunchDescriptionSource(autonomy_launch),
+            launch_arguments={
+                'use_sim_time': 'false',
+                'use_stub_camera': 'true',
+            }.items()
         ),
     ])

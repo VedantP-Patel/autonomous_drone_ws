@@ -1,0 +1,7 @@
+float32 left_ttc
+float32 center_ttc
+float32 right_ttc
+float32 steer_bias
+float32 center_distance_est
+bool obstacle_looming
+builtin_interfaces/Time stamp

@@ -23,6 +23,10 @@ public:
     pose_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
       "/local_pose", 10, [this](const nav_msgs::msg::Odometry & msg) {
         current_pos_ = msg.pose.pose.position;
+        const auto & q = msg.pose.pose.orientation;
+        current_yaw_ = std::atan2(
+          2.0 * (q.w * q.z + q.x * q.y),
+          1.0 - 2.0 * (q.y * q.y + q.z * q.z));
         has_pose_ = true;
       });
 
@@ -39,10 +43,9 @@ public:
       });
 
     cmd_pub_ = this->create_publisher<geometry_msgs::msg::TwistStamped>("/executor/cmd_vel", 10);
+    timer_ = this->create_timer(50ms, std::bind(&PathExecutor::execute_step, this));
 
-    timer_ = this->create_wall_timer(50ms, std::bind(&PathExecutor::execute_step, this));
-
-    RCLCPP_INFO(this->get_logger(), "PathExecutor started, publishing on /executor/cmd_vel");
+    RCLCPP_INFO(this->get_logger(), "PathExecutor started, publishing body-frame /executor/cmd_vel");
   }
 
 private:
@@ -52,10 +55,12 @@ private:
     }
 
     geometry_msgs::msg::Point target;
-    if (!active_path_.poses.empty() && path_idx_ < active_path_.poses.size()) {
-      target = active_path_.poses[path_idx_].pose.position;
-    } else if (has_override_) {
+    bool using_override = false;
+    if (has_override_) {
       target = override_wp_;
+      using_override = true;
+    } else if (!active_path_.poses.empty() && path_idx_ < active_path_.poses.size()) {
+      target = active_path_.poses[path_idx_].pose.position;
     } else {
       return;
     }
@@ -68,19 +73,36 @@ private:
     const double dy = target.y - current_pos_.y;
     const double dz = target.z - current_pos_.z;
 
+    geometry_msgs::msg::TwistStamped cmd;
+    cmd.header.stamp = this->now();
+    cmd.header.frame_id = "base_link";
+
     if (std::hypot(dx, dy) < tol && std::abs(dz) < tol) {
-      if (!active_path_.poses.empty() && path_idx_ < active_path_.poses.size()) {
+      if (using_override) {
+        has_override_ = false;
+      } else if (!active_path_.poses.empty() && path_idx_ < active_path_.poses.size()) {
         path_idx_++;
       }
+      cmd_pub_->publish(cmd);  // Explicit zero-velocity stop
       return;
     }
 
-    geometry_msgs::msg::TwistStamped cmd;
-    cmd.header.stamp = this->now();
-    cmd.header.frame_id = "odom";
-    cmd.twist.linear.x = std::clamp(kp * dx, -max_speed, max_speed);
-    cmd.twist.linear.y = std::clamp(kp * dy, -max_speed, max_speed);
-    cmd.twist.linear.z = std::clamp(kp * dz, -max_speed, max_speed);
+    // Rotate ENU world error into drone body FLU frame
+    const double cos_y = std::cos(current_yaw_);
+    const double sin_y = std::sin(current_yaw_);
+    double vx = kp * (dx * cos_y + dy * sin_y);
+    double vy = kp * (-dx * sin_y + dy * cos_y);
+    double vz = kp * dz;
+    const double speed = std::sqrt(vx * vx + vy * vy + vz * vz);
+    if (speed > max_speed) {
+      const double s = max_speed / speed;
+      vx *= s;
+      vy *= s;
+      vz *= s;
+    }
+    cmd.twist.linear.x = vx;
+    cmd.twist.linear.y = vy;
+    cmd.twist.linear.z = vz;
     cmd_pub_->publish(cmd);
   }
 
@@ -94,6 +116,7 @@ private:
   geometry_msgs::msg::Point override_wp_{};
   nav_msgs::msg::Path active_path_;
   size_t path_idx_ = 0;
+  double current_yaw_ = 0.0;
   bool has_pose_ = false;
   bool has_override_ = false;
 };

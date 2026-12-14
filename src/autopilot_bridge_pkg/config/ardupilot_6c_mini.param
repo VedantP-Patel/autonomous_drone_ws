@@ -1,0 +1,13 @@
+# Pixhawk 6C Mini (FMUv6C) ArduPilot Copter Parameters for Raspberry Pi 4B + MAVROS + Zero LiDAR
+# TELEM2 maps to SERIAL2 (UART5) on Pixhawk 6C Mini
+SERIAL2_PROTOCOL,2
+SERIAL2_BAUD,921600
+SERIAL2_OPTIONS,0
+
+# Barometer primary altitude (no LiDAR / rangefinder installed)
+EK3_SRC1_POSZ,1
+
+# Optical flow / external nav (set EK3_SRC1_POSXY=6 & EK3_SRC1_VELXY=6 for GPS-denied indoor flight)
+VISO_TYPE,0
+PLND_ENABLED,1
+PLND_TYPE,1

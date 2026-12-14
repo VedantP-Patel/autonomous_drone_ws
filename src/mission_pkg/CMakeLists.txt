@@ -12,6 +12,7 @@ find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(tf2_ros REQUIRED)
 find_package(drone_interfaces REQUIRED)
 
 if(BUILD_TESTING)
@@ -33,6 +34,8 @@ target_link_libraries(mission_controller PUBLIC
   ${nav_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
   ${std_msgs_TARGETS}
+  tf2_ros::tf2_ros
+  ${drone_interfaces_TARGETS}
 )
 
 add_executable(mock_drone src/mock_drone.cpp)
@@ -45,8 +48,7 @@ add_executable(moving_obstacle src/moving_obstacle.cpp)
 target_link_libraries(moving_obstacle PUBLIC
   rclcpp::rclcpp
   ${geometry_msgs_TARGETS}
-  ${nav_msgs_TARGETS}
-  ${drone_interfaces_TARGETS}
+  ${sensor_msgs_TARGETS}
 )
 
 install(TARGETS

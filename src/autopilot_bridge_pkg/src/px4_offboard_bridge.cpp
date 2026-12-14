@@ -1,0 +1,221 @@
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <limits>
+#include <memory>
+
+#include "rclcpp/rclcpp.hpp"
+#include "geometry_msgs/msg/point_stamped.hpp"
+#include "geometry_msgs/msg/twist_stamped.hpp"
+#include "nav_msgs/msg/odometry.hpp"
+#include "sensor_msgs/msg/battery_state.hpp"
+#include "std_msgs/msg/bool.hpp"
+
+#include "px4_msgs/msg/battery_status.hpp"
+#include "px4_msgs/msg/landing_target_pose.hpp"
+#include "px4_msgs/msg/offboard_control_mode.hpp"
+#include "px4_msgs/msg/trajectory_setpoint.hpp"
+#include "px4_msgs/msg/vehicle_command.hpp"
+#include "px4_msgs/msg/vehicle_land_detected.hpp"
+#include "px4_msgs/msg/vehicle_odometry.hpp"
+
+using namespace std::chrono_literals;
+
+namespace {
+constexpr double kPi = 3.14159265358979323846;
+}
+
+class Px4OffboardBridge : public rclcpp::Node {
+public:
+  Px4OffboardBridge() : Node("px4_offboard_bridge") {
+    this->declare_parameter("auto_arm", false);
+    this->declare_parameter("cmd_timeout_sec", 0.5);
+
+    auto px4_qos = rclcpp::SensorDataQoS();
+
+    cmd_vel_sub_ = this->create_subscription<geometry_msgs::msg::TwistStamped>(
+      "/cmd_vel", 10, [this](const geometry_msgs::msg::TwistStamped & msg) {
+        last_cmd_ = msg;
+        last_cmd_time_ = this->now();
+        has_cmd_ = true;
+      });
+
+    landing_target_sub_ = this->create_subscription<geometry_msgs::msg::PointStamped>(
+      "/landing_target", 10, [this](const geometry_msgs::msg::PointStamped & msg) {
+        publish_landing_target(msg);
+      });
+
+    px4_odom_sub_ = this->create_subscription<px4_msgs::msg::VehicleOdometry>(
+      "/fmu/out/vehicle_odometry", px4_qos,
+      [this](const px4_msgs::msg::VehicleOdometry & msg) {
+        // PX4 NED -> ROS ENU: x_enu = y_ned, y_enu = x_ned, z_enu = -z_ned
+        nav_msgs::msg::Odometry odom;
+        odom.header.stamp = this->now();
+        odom.header.frame_id = "odom";
+        odom.child_frame_id = "base_link";
+        odom.pose.pose.position.x = msg.position[1];
+        odom.pose.pose.position.y = msg.position[0];
+        odom.pose.pose.position.z = -msg.position[2];
+
+        // Extract NED yaw from FRD->NED quaternion (w, x, y, z)
+        const double w = msg.q[0], x = msg.q[1], y = msg.q[2], z = msg.q[3];
+        const double yaw_ned = std::atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z));
+        enu_yaw_ = (kPi * 0.5) - yaw_ned;
+        odom.pose.pose.orientation.z = std::sin(enu_yaw_ * 0.5);
+        odom.pose.pose.orientation.w = std::cos(enu_yaw_ * 0.5);
+
+        odom.twist.twist.linear.x = msg.velocity[1];
+        odom.twist.twist.linear.y = msg.velocity[0];
+        odom.twist.twist.linear.z = -msg.velocity[2];
+        odom.twist.twist.angular.z = -msg.angular_velocity[2];
+        odom_pub_->publish(odom);
+      });
+
+    px4_bat_sub_ = this->create_subscription<px4_msgs::msg::BatteryStatus>(
+      "/fmu/out/battery_status", px4_qos,
+      [this](const px4_msgs::msg::BatteryStatus & msg) {
+        sensor_msgs::msg::BatteryState bat;
+        bat.header.stamp = this->now();
+        bat.voltage = msg.voltage_v;
+        bat.current = msg.current_a;
+        bat.percentage = msg.remaining;
+        bat_pub_->publish(bat);
+      });
+
+    px4_land_sub_ = this->create_subscription<px4_msgs::msg::VehicleLandDetected>(
+      "/fmu/out/vehicle_land_detected", px4_qos,
+      [this](const px4_msgs::msg::VehicleLandDetected & msg) {
+        std_msgs::msg::Bool landed;
+        landed.data = msg.landed;
+        land_detected_pub_->publish(landed);
+      });
+
+    odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>("/odom", 10);
+    bat_pub_ = this->create_publisher<sensor_msgs::msg::BatteryState>("/battery", 10);
+    land_detected_pub_ = this->create_publisher<std_msgs::msg::Bool>("/land_detected", 10);
+
+    offboard_mode_pub_ = this->create_publisher<px4_msgs::msg::OffboardControlMode>(
+      "/fmu/in/offboard_control_mode", 10);
+    traj_pub_ = this->create_publisher<px4_msgs::msg::TrajectorySetpoint>(
+      "/fmu/in/trajectory_setpoint", 10);
+    veh_cmd_pub_ = this->create_publisher<px4_msgs::msg::VehicleCommand>(
+      "/fmu/in/vehicle_command", 10);
+    landing_target_pub_ = this->create_publisher<px4_msgs::msg::LandingTargetPose>(
+      "/fmu/in/landing_target_pose", 10);
+
+    // 20 Hz offboard heartbeat (>2 Hz required by PX4 failsafe)
+    timer_ = this->create_timer(50ms, std::bind(&Px4OffboardBridge::step, this));
+    RCLCPP_INFO(this->get_logger(), "PX4 Offboard Bridge started (uXRCE-DDS Pixhawk 6C Mini HAL)");
+  }
+
+private:
+  uint64_t now_us() {
+    return static_cast<uint64_t>(this->now().nanoseconds() / 1000LL);
+  }
+
+  void send_vehicle_command(uint16_t cmd, float param1 = 0.0f, float param2 = 0.0f) {
+    px4_msgs::msg::VehicleCommand msg{};
+    msg.timestamp = now_us();
+    msg.command = cmd;
+    msg.param1 = param1;
+    msg.param2 = param2;
+    msg.target_system = 1;
+    msg.target_component = 1;
+    msg.source_system = 1;
+    msg.source_component = 1;
+    msg.from_external = true;
+    veh_cmd_pub_->publish(msg);
+  }
+
+  void publish_landing_target(const geometry_msgs::msg::PointStamped & target) {
+    px4_msgs::msg::LandingTargetPose msg{};
+    msg.timestamp = now_us();
+    msg.is_static = false;
+    msg.rel_pos_valid = true;
+    msg.rel_vel_valid = false;
+    // Body FLU -> Body FRD (x_frd = x_flu, y_frd = -y_flu, z_frd = target.z down)
+    msg.x_rel = static_cast<float>(target.point.x);
+    msg.y_rel = static_cast<float>(-target.point.y);
+    msg.z_rel = static_cast<float>(std::max(0.1, target.point.z));
+    landing_target_pub_->publish(msg);
+  }
+
+  void step() {
+    const uint64_t ts = now_us();
+
+    px4_msgs::msg::OffboardControlMode mode{};
+    mode.timestamp = ts;
+    mode.position = false;
+    mode.velocity = true;
+    mode.acceleration = false;
+    mode.attitude = false;
+    mode.body_rate = false;
+    offboard_mode_pub_->publish(mode);
+
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    px4_msgs::msg::TrajectorySetpoint sp{};
+    sp.timestamp = ts;
+    sp.position = {nan, nan, nan};
+
+    const double timeout = this->get_parameter("cmd_timeout_sec").as_double();
+    if (has_cmd_ && (this->now() - last_cmd_time_).seconds() <= timeout) {
+      // Body FLU -> ENU -> PX4 NED
+      const double cos_y = std::cos(enu_yaw_);
+      const double sin_y = std::sin(enu_yaw_);
+      const double bx = last_cmd_.twist.linear.x;
+      const double by = last_cmd_.twist.linear.y;
+      const double vx_enu = bx * cos_y - by * sin_y;
+      const double vy_enu = bx * sin_y + by * cos_y;
+      sp.velocity = {
+        static_cast<float>(vy_enu),                 // North
+        static_cast<float>(vx_enu),                 // East
+        static_cast<float>(-last_cmd_.twist.linear.z)  // Down
+      };
+      sp.yaw = nan;
+      sp.yawspeed = static_cast<float>(-last_cmd_.twist.angular.z);
+    } else {
+      sp.velocity = {0.0f, 0.0f, 0.0f};
+      sp.yaw = nan;
+      sp.yawspeed = 0.0f;
+    }
+    traj_pub_->publish(sp);
+
+    if (this->get_parameter("auto_arm").as_bool() && offboard_counter_ == 20) {
+      // Switch to OFFBOARD (param1=1 custom, param2=6 PX4_CUSTOM_MAIN_MODE_OFFBOARD) and ARM
+      send_vehicle_command(px4_msgs::msg::VehicleCommand::VEHICLE_CMD_DO_SET_MODE, 1.0f, 6.0f);
+      send_vehicle_command(px4_msgs::msg::VehicleCommand::VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.0f);
+    }
+    if (offboard_counter_ < 1000) {
+      ++offboard_counter_;
+    }
+  }
+
+  rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_vel_sub_;
+  rclcpp::Subscription<geometry_msgs::msg::PointStamped>::SharedPtr landing_target_sub_;
+  rclcpp::Subscription<px4_msgs::msg::VehicleOdometry>::SharedPtr px4_odom_sub_;
+  rclcpp::Subscription<px4_msgs::msg::BatteryStatus>::SharedPtr px4_bat_sub_;
+  rclcpp::Subscription<px4_msgs::msg::VehicleLandDetected>::SharedPtr px4_land_sub_;
+
+  rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::BatteryState>::SharedPtr bat_pub_;
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr land_detected_pub_;
+  rclcpp::Publisher<px4_msgs::msg::OffboardControlMode>::SharedPtr offboard_mode_pub_;
+  rclcpp::Publisher<px4_msgs::msg::TrajectorySetpoint>::SharedPtr traj_pub_;
+  rclcpp::Publisher<px4_msgs::msg::VehicleCommand>::SharedPtr veh_cmd_pub_;
+  rclcpp::Publisher<px4_msgs::msg::LandingTargetPose>::SharedPtr landing_target_pub_;
+
+  rclcpp::TimerBase::SharedPtr timer_;
+  geometry_msgs::msg::TwistStamped last_cmd_{};
+  rclcpp::Time last_cmd_time_{0, 0, RCL_ROS_TIME};
+  double enu_yaw_ = 0.0;
+  bool has_cmd_ = false;
+  int offboard_counter_ = 0;
+};
+
+int main(int argc, char * argv[]) {
+  rclcpp::init(argc, argv);
+  rclcpp::spin(std::make_shared<Px4OffboardBridge>());
+  rclcpp::shutdown();
+  return 0;
+}

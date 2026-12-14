@@ -16,10 +16,19 @@ def generate_launch_description():
         ),
         Node(
             package='vision_pkg',
+            executable='front_flow_node',
+            output='screen',
+            parameters=[{
+                'image_topic': '/camera/image_raw'
+            }]
+        ),
+        Node(
+            package='vision_pkg',
             executable='detector_node',
             output='screen',
             parameters=[{
-                'detection_fps': 5.0
+                'detection_fps': 5.0,
+                'image_topic': '/camera/image_raw'
             }]
         ),
         Node(
@@ -31,4 +40,3 @@ def generate_launch_description():
             }]
         )
     ])
-

@@ -1,0 +1,66 @@
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+
+def generate_launch_description():
+    autonomy_launch = os.path.join(
+        get_package_share_directory('launch_pkg'),
+        'launch',
+        'autonomy.launch.py'
+    )
+    mavros_params = os.path.join(
+        get_package_share_directory('autopilot_bridge_pkg'),
+        'config',
+        'mavros_6c_mini.yaml'
+    )
+
+    fcu_url = LaunchConfiguration('fcu_url')
+    auto_arm = LaunchConfiguration('auto_arm')
+    gps_denied = LaunchConfiguration('gps_denied')
+    esp32_dev = LaunchConfiguration('esp32_dev')
+    launch_esp32_agent = LaunchConfiguration('launch_esp32_agent')
+
+    return LaunchDescription([
+        DeclareLaunchArgument('fcu_url', default_value='/dev/serial0:921600'),
+        DeclareLaunchArgument('auto_arm', default_value='false'),
+        DeclareLaunchArgument('gps_denied', default_value='false'),
+        DeclareLaunchArgument('esp32_dev', default_value='/dev/ttyUSB0'),
+        DeclareLaunchArgument('launch_esp32_agent', default_value='false'),
+
+        Node(
+            package='mavros',
+            executable='mavros_node',
+            output='screen',
+            parameters=[mavros_params, {'fcu_url': fcu_url}],
+        ),
+        Node(
+            package='micro_ros_agent',
+            executable='micro_ros_agent',
+            arguments=['serial', '--dev', esp32_dev, '-b', '115200'],
+            condition=IfCondition(launch_esp32_agent),
+            output='screen',
+        ),
+        Node(
+            package='autopilot_bridge_pkg',
+            executable='ardupilot_mavros_bridge',
+            output='screen',
+            parameters=[{
+                'auto_arm': auto_arm,
+                'gps_denied': gps_denied,
+            }],
+        ),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(autonomy_launch),
+            launch_arguments={
+                'use_sim_time': 'false',
+                'use_stub_camera': 'false',
+            }.items(),
+        ),
+    ])

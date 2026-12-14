@@ -18,6 +18,7 @@ public:
       "/local_pose", 10, [this](const nav_msgs::msg::Odometry & msg) {
         drone_x_ = msg.pose.pose.position.x;
         drone_y_ = msg.pose.pose.position.y;
+        has_pose_ = true;
       });
 
     world_sub_ = this->create_subscription<drone_interfaces::msg::WorldObjects>(
@@ -31,12 +32,14 @@ public:
 
 private:
   void world_callback(const drone_interfaces::msg::WorldObjects::SharedPtr msg) {
-    const int size = this->get_parameter("map_size").as_int();
-    const double resolution = this->get_parameter("resolution").as_double();
+    const int size = std::clamp(static_cast<int>(this->get_parameter("map_size").as_int()), 10, 400);
+    const double resolution = std::max(0.05, this->get_parameter("resolution").as_double());
+    const double cx = has_pose_ ? drone_x_ : 0.0;
+    const double cy = has_pose_ ? drone_y_ : 0.0;
 
     const double half_extent = (size * resolution) * 0.5;
-    const double origin_x = drone_x_ - half_extent;
-    const double origin_y = drone_y_ - half_extent;
+    const double origin_x = cx - half_extent;
+    const double origin_y = cy - half_extent;
 
     nav_msgs::msg::OccupancyGrid grid;
     grid.header.stamp = this->now();
@@ -52,10 +55,17 @@ private:
     for (const auto & obj : msg->objects) {
       const int gx = static_cast<int>(std::floor((obj.x_world - origin_x) / resolution));
       const int gy = static_cast<int>(std::floor((obj.y_world - origin_y) / resolution));
-      if (gx >= 0 && gx < size && gy >= 0 && gy < size) {
-        const int8_t val = (obj.threat_score >= 0.5f) ? 100 : 75;
-        const size_t idx = static_cast<size_t>(gy * size + gx);
-        grid.data[idx] = std::max(grid.data[idx], val);
+      const int8_t val = (obj.threat_score >= 0.5f) ? 100 : 75;
+      for (int dy = -1; dy <= 1; ++dy) {
+        const int ny = gy + dy;
+        if (ny < 0 || ny >= size) continue;
+        for (int dx = -1; dx <= 1; ++dx) {
+          const int nx = gx + dx;
+          if (nx < 0 || nx >= size) continue;
+          const int8_t cell_val = (dx == 0 && dy == 0) ? val : std::min<int8_t>(val, 50);
+          const size_t idx = static_cast<size_t>(ny * size + nx);
+          grid.data[idx] = std::max(grid.data[idx], cell_val);
+        }
       }
     }
 
@@ -68,6 +78,7 @@ private:
 
   double drone_x_ = 0.0;
   double drone_y_ = 0.0;
+  bool has_pose_ = false;
 };
 
 int main(int argc, char * argv[]) {

@@ -1,0 +1,229 @@
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <memory>
+#include <vector>
+
+#include "cv_bridge/cv_bridge.hpp"
+#include "opencv2/imgproc.hpp"
+#include "opencv2/objdetect/aruco_detector.hpp"
+#include "opencv2/video/tracking.hpp"
+#include "rclcpp/rclcpp.hpp"
+#include "geometry_msgs/msg/point_stamped.hpp"
+#include "nav_msgs/msg/odometry.hpp"
+#include "sensor_msgs/msg/image.hpp"
+#include "sensor_msgs/msg/imu.hpp"
+
+namespace {
+double median_val(std::vector<double> & v) {
+  if (v.empty()) return 0.0;
+  const size_t mid = v.size() / 2;
+  std::nth_element(v.begin(), v.begin() + mid, v.end());
+  return v[mid];
+}
+}  // namespace
+
+class DownwardVisionNode : public rclcpp::Node {
+public:
+  DownwardVisionNode()
+  : Node("downward_vision_node"),
+    aruco_detector_(cv::aruco::getPredefinedDictionary(cv::aruco::DICT_4X4_50))
+  {
+    this->declare_parameter("image_topic", "/camera/downward/image_raw");
+    this->declare_parameter("hfov_rad", 1.047);
+    this->declare_parameter("marker_id", 0);
+    this->declare_parameter("marker_size_m", 0.90);
+    this->declare_parameter("min_scale_alt_m", 0.50);
+
+    auto sensor_qos = rclcpp::SensorDataQoS();
+    const std::string topic = this->get_parameter("image_topic").as_string();
+
+    image_sub_ = this->create_subscription<sensor_msgs::msg::Image>(
+      topic, sensor_qos,
+      std::bind(&DownwardVisionNode::image_callback, this, std::placeholders::_1));
+
+    odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
+      "/odom", sensor_qos, [this](const nav_msgs::msg::Odometry & msg) {
+        // Barometer / EKF2 altitude (zero LiDAR)
+        baro_z_ = std::max(0.0, msg.pose.pose.position.z);
+        const auto & q = msg.pose.pose.orientation;
+        yaw_ = std::atan2(
+          2.0 * (q.w * q.z + q.x * q.y),
+          1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+      });
+
+    imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
+      "/imu/data", sensor_qos, [this](const sensor_msgs::msg::Imu & msg) {
+        gyro_x_ = msg.angular_velocity.x;
+        gyro_y_ = msg.angular_velocity.y;
+      });
+
+    vis_odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>("/visual_odom", 10);
+    landing_pub_ = this->create_publisher<geometry_msgs::msg::PointStamped>("/landing_target", 10);
+
+    RCLCPP_INFO(
+      this->get_logger(),
+      "DownwardVisionNode started (barometer-scaled flow + ArUco ID=%ld) on %s",
+      this->get_parameter("marker_id").as_int(), topic.c_str());
+  }
+
+private:
+  void detect_landing_pad(
+    const cv::Mat & gray,
+    const rclcpp::Time & stamp,
+    double fx,
+    double fy)
+  {
+    std::vector<int> ids;
+    std::vector<std::vector<cv::Point2f>> corners;
+    aruco_detector_.detectMarkers(gray, corners, ids);
+
+    const int target_id = static_cast<int>(this->get_parameter("marker_id").as_int());
+    const double marker_size = this->get_parameter("marker_size_m").as_double();
+
+    for (size_t i = 0; i < ids.size(); ++i) {
+      if (ids[i] != target_id || corners[i].size() < 4) {
+        continue;
+      }
+      cv::Point2f center(0.0f, 0.0f);
+      for (const auto & p : corners[i]) {
+        center += p;
+      }
+      center *= 0.25f;
+
+      // Apparent marker side length in pixels gives metric height without LiDAR
+      double perim = 0.0;
+      for (size_t k = 0; k < 4; ++k) {
+        perim += cv::norm(corners[i][k] - corners[i][(k + 1) % 4]);
+      }
+      const double side_px = std::max(4.0, perim * 0.25);
+      const double est_alt = std::clamp((marker_size * fx) / side_px, 0.15, 25.0);
+
+      const double cx = gray.cols * 0.5;
+      const double cy = gray.rows * 0.5;
+      // Camera pitched +90 deg down: optical X (+right) = body -Y, optical Y (+down) = body -X
+      geometry_msgs::msg::PointStamped target;
+      target.header.stamp = stamp;
+      target.header.frame_id = "base_link";
+      target.point.x = -((center.y - cy) / fy) * est_alt;
+      target.point.y = -((center.x - cx) / fx) * est_alt;
+      target.point.z = est_alt;
+      landing_pub_->publish(target);
+      break;
+    }
+  }
+
+  void image_callback(const sensor_msgs::msg::Image::SharedPtr msg) {
+    cv_bridge::CvImageConstPtr cv_ptr;
+    try {
+      cv_ptr = cv_bridge::toCvShare(msg, "mono8");
+    } catch (const cv_bridge::Exception &) {
+      try {
+        cv_ptr = cv_bridge::toCvCopy(msg, "mono8");
+      } catch (const cv_bridge::Exception &) {
+        return;
+      }
+    }
+
+    cv::Mat gray;
+    if (cv_ptr->image.cols != 320 || cv_ptr->image.rows != 240) {
+      cv::resize(cv_ptr->image, gray, cv::Size(320, 240), 0, 0, cv::INTER_AREA);
+    } else {
+      gray = cv_ptr->image;
+    }
+
+    const rclcpp::Time stamp = (msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0)
+      ? this->now()
+      : rclcpp::Time(msg->header.stamp);
+    const double hfov = this->get_parameter("hfov_rad").as_double();
+    const double fx = gray.cols / (2.0 * std::tan(hfov * 0.5));
+    const double fy = fx;
+
+    detect_landing_pad(gray, stamp, fx, fy);
+
+    if (prev_gray_.empty()) {
+      prev_gray_ = gray.clone();
+      last_stamp_ = stamp;
+      return;
+    }
+
+    const double dt = (stamp - last_stamp_).seconds();
+    if (dt < 0.02) {
+      return;
+    }
+
+    std::vector<cv::Point2f> prev_pts;
+    cv::goodFeaturesToTrack(prev_gray_, prev_pts, 60, 0.01, 14.0);
+    if (prev_pts.size() >= 6) {
+      std::vector<cv::Point2f> next_pts;
+      std::vector<uchar> status;
+      std::vector<float> err;
+      cv::calcOpticalFlowPyrLK(prev_gray_, gray, prev_pts, next_pts, status, err, cv::Size(17, 17), 3);
+
+      std::vector<double> dus, dvs;
+      for (size_t i = 0; i < prev_pts.size(); ++i) {
+        if (status[i] && err[i] < 15.0f) {
+          dus.push_back(next_pts[i].x - prev_pts[i].x);
+          dvs.push_back(next_pts[i].y - prev_pts[i].y);
+        }
+      }
+
+      if (dus.size() >= 4) {
+        // Pitch (+gyro_y) shifts ground along image Y (dv < 0); Roll (+gyro_x) shifts ground along image X (du < 0)
+        const double du_med = median_val(dus) + gyro_x_ * fx * dt;
+        const double dv_med = median_val(dvs) + gyro_y_ * fy * dt;
+        const double z_scale = std::max(this->get_parameter("min_scale_alt_m").as_double(), baro_z_);
+
+        // Ground image shifts opposite to drone motion
+        const double vx_body = (dv_med / (fy * dt)) * z_scale;
+        const double vy_body = (du_med / (fx * dt)) * z_scale;
+        const double cos_y = std::cos(yaw_);
+        const double sin_y = std::sin(yaw_);
+        const double vx_enu = vx_body * cos_y - vy_body * sin_y;
+        const double vy_enu = vx_body * sin_y + vy_body * cos_y;
+
+        est_x_ += vx_enu * dt;
+        est_y_ += vy_enu * dt;
+
+        nav_msgs::msg::Odometry vo;
+        vo.header.stamp = stamp;
+        vo.header.frame_id = "odom";
+        vo.child_frame_id = "base_link";
+        vo.pose.pose.position.x = est_x_;
+        vo.pose.pose.position.y = est_y_;
+        vo.pose.pose.position.z = baro_z_;
+        vo.pose.pose.orientation.z = std::sin(yaw_ * 0.5);
+        vo.pose.pose.orientation.w = std::cos(yaw_ * 0.5);
+        vo.twist.twist.linear.x = vx_enu;
+        vo.twist.twist.linear.y = vy_enu;
+        vis_odom_pub_->publish(vo);
+      }
+    }
+
+    prev_gray_ = gray.clone();
+    last_stamp_ = stamp;
+  }
+
+  rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
+  rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr vis_odom_pub_;
+  rclcpp::Publisher<geometry_msgs::msg::PointStamped>::SharedPtr landing_pub_;
+
+  cv::aruco::ArucoDetector aruco_detector_;
+  cv::Mat prev_gray_;
+  rclcpp::Time last_stamp_{0, 0, RCL_ROS_TIME};
+  double baro_z_ = 0.0;
+  double yaw_ = 0.0;
+  double gyro_x_ = 0.0;
+  double gyro_y_ = 0.0;
+  double est_x_ = 0.0;
+  double est_y_ = 0.0;
+};
+
+int main(int argc, char * argv[]) {
+  rclcpp::init(argc, argv);
+  rclcpp::spin(std::make_shared<DownwardVisionNode>());
+  rclcpp::shutdown();
+  return 0;
+}

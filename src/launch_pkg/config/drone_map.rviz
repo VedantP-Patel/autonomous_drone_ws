@@ -10,16 +10,25 @@ Visualization Manager:
       Enabled: true
       Name: Grid
       Reference Frame: odom
+    - Class: rviz_default_plugins/TF
+      Enabled: true
+      Name: TF
     - Class: rviz_default_plugins/Map
       Enabled: true
       Name: OccupancyGrid
       Topic:
         Value: /occupancy_grid
     - Class: rviz_default_plugins/Map
-      Enabled: true
+      Enabled: false
       Name: LocalMap
       Topic:
         Value: /local_map
+    - Class: rviz_default_plugins/Path
+      Enabled: true
+      Name: PlannedPath
+      Color: 25; 255; 100
+      Topic:
+        Value: /planned_path
     - Class: rviz_default_plugins/Odometry
       Enabled: true
       Name: DroneOdom
@@ -35,6 +44,6 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 18.0
+      Distance: 24.0
       Name: Current View
       Target Frame: odom

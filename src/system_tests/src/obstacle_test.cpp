@@ -1,5 +1,6 @@
 #include <chrono>
 #include <memory>
+#include <thread>
 
 #include "rclcpp/rclcpp.hpp"
 #include "std_msgs/msg/bool.hpp"
@@ -12,6 +13,7 @@ using namespace std::chrono_literals;
 class ObstacleTest : public rclcpp::Node {
 public:
   ObstacleTest() : Node("obstacle_test"), start_time_(this->now()) {
+    this->declare_parameter("timeout_sec", 12.0);
     det_pub_ = this->create_publisher<drone_interfaces::msg::Detections>("/detections", 10);
 
     obstacle_sub_ = this->create_subscription<std_msgs::msg::Bool>(
@@ -33,12 +35,10 @@ public:
         }
       });
 
-    timer_ = this->create_wall_timer(200ms, [this]() {
+    timer_ = this->create_timer(200ms, [this]() {
       const double elapsed = (this->now() - start_time_).seconds();
       drone_interfaces::msg::Detections msg;
-
-      // Publish approaching person from t=1s to t=6s, then clear
-      if (elapsed >= 1.0 && elapsed <= 6.0) {
+      if (elapsed >= 1.0 && elapsed <= 5.0) {
         drone_interfaces::msg::Detection det;
         det.label = "person";
         det.confidence = 0.95f;
@@ -46,14 +46,23 @@ public:
         det.y = 120;
         det.width = 120;
         det.height = 240;
+        det.stamp = this->now();
         msg.detections.push_back(det);
       }
-
       det_pub_->publish(msg);
-    });
 
-    RCLCPP_INFO(this->get_logger(), "ObstacleTest running: injecting synthetic person detection on /detections");
+      if (saw_obstacle_ && saw_clear_ && saw_avoid_behavior_) {
+        finished_ = true;
+        passed_ = true;
+      } else if (elapsed > this->get_parameter("timeout_sec").as_double()) {
+        finished_ = true;
+        passed_ = false;
+      }
+    });
   }
+
+  bool is_finished() const { return finished_; }
+  bool did_pass() const { return passed_; }
 
 private:
   rclcpp::Publisher<drone_interfaces::msg::Detections>::SharedPtr det_pub_;
@@ -64,11 +73,18 @@ private:
   bool saw_obstacle_ = false;
   bool saw_clear_ = false;
   bool saw_avoid_behavior_ = false;
+  bool finished_ = false;
+  bool passed_ = false;
 };
 
 int main(int argc, char * argv[]) {
   rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<ObstacleTest>());
+  auto node = std::make_shared<ObstacleTest>();
+  while (rclcpp::ok() && !node->is_finished()) {
+    rclcpp::spin_some(node);
+    std::this_thread::sleep_for(20ms);
+  }
+  const int code = node->did_pass() ? 0 : 1;
   rclcpp::shutdown();
-  return 0;
+  return code;
 }

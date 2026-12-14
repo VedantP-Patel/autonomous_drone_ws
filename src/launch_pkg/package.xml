@@ -2,10 +2,10 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>launch_pkg</name>
-  <version>0.0.0</version>
-  <description>Top-level launch package for the full autonomous drone stack (V1-V5)</description>
+  <version>0.2.0</version>
+  <description>Top-level launch package for simulation, PX4, and ArduPilot autonomy stacks</description>
   <maintainer email="vedan@todo.todo">vedan</maintainer>
-  <license>TODO: License declaration</license>
+  <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
@@ -13,6 +13,9 @@
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>ros_gz_sim</exec_depend>
   <exec_depend>ros_gz_bridge</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>mavros</exec_depend>
+  <exec_depend>autopilot_bridge_pkg</exec_depend>
   <exec_depend>isdc_autonomy</exec_depend>
   <exec_depend>vision_pkg</exec_depend>
   <exec_depend>tracking_pkg</exec_depend>

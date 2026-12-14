@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -6,14 +7,22 @@
 #include "rclcpp/rclcpp.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "sensor_msgs/msg/imu.hpp"
-#include "sensor_msgs/msg/nav_sat_fix.hpp"
 
 using namespace std::chrono_literals;
+
+namespace {
+double normalize_angle(double a) {
+  constexpr double kPi = 3.14159265358979323846;
+  while (a > kPi) a -= 2.0 * kPi;
+  while (a < -kPi) a += 2.0 * kPi;
+  return a;
+}
+}  // namespace
 
 class StateEstimator : public rclcpp::Node {
 public:
   StateEstimator() : Node("state_estimator") {
-    this->declare_parameter("vo_blend_alpha", 0.3);
+    this->declare_parameter("vo_vel_alpha", 0.3);
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
       "/odom", 10, [this](const nav_msgs::msg::Odometry & msg) {
@@ -33,36 +42,29 @@ public:
 
     vo_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
       "/visual_odom", 10, [this](const nav_msgs::msg::Odometry & msg) {
-        const double alpha = this->get_parameter("vo_blend_alpha").as_double();
-        if (!has_odom_) {
-          x_ = msg.pose.pose.position.x;
-          y_ = msg.pose.pose.position.y;
-          z_ = msg.pose.pose.position.z;
-          has_odom_ = true;
-        } else {
-          x_ = (1.0 - alpha) * x_ + alpha * msg.pose.pose.position.x;
-          y_ = (1.0 - alpha) * y_ + alpha * msg.pose.pose.position.y;
-          z_ = (1.0 - alpha) * z_ + alpha * msg.pose.pose.position.z;
+        const double alpha = std::clamp(this->get_parameter("vo_vel_alpha").as_double(), 0.0, 1.0);
+        if (has_odom_) {
+          // Fuse horizontal velocity aid from downward optical flow without overriding global position
+          vx_ = (1.0 - alpha) * vx_ + alpha * msg.twist.twist.linear.x;
+          vy_ = (1.0 - alpha) * vy_ + alpha * msg.twist.twist.linear.y;
         }
       });
 
     imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
       "/imu/data", 10, [this](const sensor_msgs::msg::Imu & msg) {
         const auto & q = msg.orientation;
-        imu_yaw_ = std::atan2(
+        const double raw_yaw = std::atan2(
           2.0 * (q.w * q.z + q.x * q.y),
           1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+        if (!has_imu_ && has_odom_) {
+          imu_yaw_offset_ = normalize_angle(yaw_ - raw_yaw);
+        }
+        imu_yaw_ = normalize_angle(raw_yaw + imu_yaw_offset_);
         has_imu_ = true;
       });
 
-    gps_sub_ = this->create_subscription<sensor_msgs::msg::NavSatFix>(
-      "/gps/fix", 10, [this](const sensor_msgs::msg::NavSatFix & msg) {
-        (void)msg;  // Reserved for global-to-local ENU origin alignment
-      });
-
     local_pose_pub_ = this->create_publisher<nav_msgs::msg::Odometry>("/local_pose", 10);
-
-    timer_ = this->create_wall_timer(20ms, std::bind(&StateEstimator::publish_state, this));
+    timer_ = this->create_timer(20ms, std::bind(&StateEstimator::publish_state, this));
 
     RCLCPP_INFO(this->get_logger(), "StateEstimator started, publishing fused /local_pose at 50 Hz");
   }
@@ -94,13 +96,12 @@ private:
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr vo_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
-  rclcpp::Subscription<sensor_msgs::msg::NavSatFix>::SharedPtr gps_sub_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr local_pose_pub_;
   rclcpp::TimerBase::SharedPtr timer_;
 
   double x_ = 0.0, y_ = 0.0, z_ = 0.0;
   double vx_ = 0.0, vy_ = 0.0, vz_ = 0.0;
-  double yaw_ = 0.0, imu_yaw_ = 0.0;
+  double yaw_ = 0.0, imu_yaw_ = 0.0, imu_yaw_offset_ = 0.0;
   bool has_odom_ = false;
   bool has_imu_ = false;
 };

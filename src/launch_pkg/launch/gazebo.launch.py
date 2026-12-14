@@ -43,7 +43,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'use_rviz',
             default_value='true',
-            description='Launch RViz2 side-by-side for live occupancy map visualization'
+            description='Launch RViz2 side-by-side for live occupancy map and A* path visualization'
         ),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(ros_gz_sim_launch),
@@ -53,31 +53,43 @@ def generate_launch_description():
             package='ros_gz_bridge',
             executable='parameter_bridge',
             arguments=[
+                '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock',
                 '/odom@nav_msgs/msg/Odometry[gz.msgs.Odometry',
+                '/imu/data@sensor_msgs/msg/Imu[gz.msgs.IMU',
                 '/gz_cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist',
                 '/moving_person_cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist',
-                '/camera/image_raw@sensor_msgs/msg/Image[gz.msgs.Image',
+                '/camera/front/image_raw@sensor_msgs/msg/Image[gz.msgs.Image',
+                '/camera/downward/image_raw@sensor_msgs/msg/Image[gz.msgs.Image',
             ],
             output='screen'
         ),
         Node(
             package='isdc_autonomy',
             executable='twist_relay',
+            parameters=[{'use_sim_time': True}],
             output='screen'
         ),
         Node(
             package='isdc_autonomy',
             executable='moving_obstacle',
+            parameters=[{'use_sim_time': True, 'publish_battery': True}],
             output='screen'
         ),
         IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(autonomy_launch)
+            PythonLaunchDescriptionSource(autonomy_launch),
+            launch_arguments={
+                'use_sim_time': 'true',
+                'use_stub_camera': 'false',
+                'front_image_topic': '/camera/front/image_raw',
+                'downward_image_topic': '/camera/downward/image_raw',
+            }.items()
         ),
         Node(
             package='rviz2',
             executable='rviz2',
             arguments=['-d', rviz_config],
             additional_env={'QT_QPA_PLATFORM': 'xcb'},
+            parameters=[{'use_sim_time': True}],
             condition=IfCondition(use_rviz),
             output='screen'
         ),
