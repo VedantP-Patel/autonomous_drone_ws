@@ -326,11 +326,11 @@ private:
         (this->now() - last_avoid_time_).seconds() > 4.0)
     {
       resume_state_ = state_;
-      // Smooth diagonal reroute: forward + lateral offset around obstacle
-      const double ox = (avoidance_offset_.x != 0.0) ? avoidance_offset_.x : 2.5;
+      // Lateral sidestep parallel to obstacle face so we never push into a wall
+      const double ox = avoidance_offset_.x;
       const double oy = (avoidance_offset_.y != 0.0 || avoidance_offset_.z != 0.0)
         ? avoidance_offset_.y
-        : 2.5;
+        : -3.5;
       const double oz = avoidance_offset_.z;
       const double cos_y = std::cos(current_yaw_);
       const double sin_y = std::sin(current_yaw_);

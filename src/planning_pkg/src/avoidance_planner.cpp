@@ -9,8 +9,8 @@
 class AvoidancePlanner : public rclcpp::Node {
 public:
   AvoidancePlanner() : Node("avoidance_planner") {
-    this->declare_parameter("forward_step", 2.5);
-    this->declare_parameter("lateral_step", 2.5);
+    this->declare_parameter("forward_step", 0.0);
+    this->declare_parameter("lateral_step", 3.5);
     this->declare_parameter("vertical_step", 1.5);
 
     behavior_sub_ = this->create_subscription<std_msgs::msg::String>(
