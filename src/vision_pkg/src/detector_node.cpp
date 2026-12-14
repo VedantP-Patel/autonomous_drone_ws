@@ -1,10 +1,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "cv_bridge/cv_bridge.hpp"
@@ -91,20 +94,24 @@ public:
       "/imu/data", sensor_qos, [this](const sensor_msgs::msg::Imu & msg) {
         const auto & q = msg.orientation;
         const double sinp = 2.0 * (q.w * q.y - q.z * q.x);
-        pitch_rad_ = (std::abs(sinp) >= 1.0)
+        const double p = (std::abs(sinp) >= 1.0)
           ? std::copysign(1.5707963, sinp)
           : std::asin(sinp);
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        pitch_rad_ = p;
         has_imu_ = true;
       });
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
       "/odom", sensor_qos, [this](const nav_msgs::msg::Odometry & msg) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
         drone_z_ = std::max(0.0, msg.pose.pose.position.z);
         has_odom_ = true;
       });
 
     flow_scan_sub_ = this->create_subscription<drone_interfaces::msg::MonoScan>(
       "/flow_mono_scan", 10, [this](const drone_interfaces::msg::MonoScan::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
         latest_flow_scan_ = msg;
         last_flow_scan_time_ = this->now();
       });
@@ -112,13 +119,26 @@ public:
     pub_ = this->create_publisher<drone_interfaces::msg::Detections>("/detections", 10);
     scan_pub_ = this->create_publisher<drone_interfaces::msg::MonoScan>("/mono_scan", 10);
 
+    worker_thread_ = std::thread(&DetectorNode::worker_loop, this);
+
     const bool gz_mode = this->get_parameter("gazebo_color_mode").as_bool();
     RCLCPP_INFO(
       this->get_logger(),
-      "DetectorNode started on %s (%s + Adaptive Floor-Seam IPM + 24-ray /mono_scan%s)",
+      "DetectorNode started on %s (%s + Async Worker + Floor-Seam IPM + 24-ray /mono_scan%s)",
       topic.c_str(),
       has_dnn_ ? "ONNX-DNN 320x320" : (gz_mode ? "Gazebo + Real-Floor" : "Real-World Adaptive + Flow"),
       has_depth_dnn_ ? " + Depth-ONNX" : "");
+  }
+
+  ~DetectorNode() override {
+    {
+      std::lock_guard<std::mutex> lock(worker_mutex_);
+      stop_worker_ = true;
+    }
+    worker_cv_.notify_all();
+    if (worker_thread_.joinable()) {
+      worker_thread_.join();
+    }
   }
 
 private:
@@ -126,6 +146,7 @@ private:
     if (msg->k[0] <= 1.0 || msg->k[4] <= 1.0 || msg->width == 0 || msg->height == 0) {
       return;
     }
+    std::lock_guard<std::mutex> lock(state_mutex_);
     cam_fx_ = msg->k[0];
     cam_fy_ = msg->k[4];
     cam_cx_ = msg->k[2];
@@ -202,9 +223,11 @@ private:
     const builtin_interfaces::msg::Time & stamp,
     drone_interfaces::msg::Detections & out)
   {
-    // Segment shaded & sunlit Part2.STL walls (S>=6 rejects S=0 sky V=218; notch flat sunlit floor below horizon)
-    cv::Mat mask, floor_notch;
-    cv::inRange(hsv, cv::Scalar(0, 6, 28), cv::Scalar(180, 78, 204), mask);
+    // Segment shaded & sunlit Part2.STL walls (S>=2, V<=212 excludes S=0..1 V>=214 sky; notch flat sunlit floor)
+    cv::Mat mask, sky_mask, floor_notch;
+    cv::inRange(hsv, cv::Scalar(0, 2, 24), cv::Scalar(180, 78, 212), mask);
+    cv::inRange(hsv, cv::Scalar(0, 0, 214), cv::Scalar(180, 3, 255), sky_mask);
+    mask.setTo(0, sky_mask);
     if (horizon_y + 10 < mask.rows) {
       cv::Mat lower = hsv(cv::Rect(0, horizon_y + 10, hsv.cols, hsv.rows - (horizon_y + 10)));
       cv::inRange(lower, cv::Scalar(0, 0, 154), cv::Scalar(180, 36, 174), floor_notch);
@@ -330,7 +353,11 @@ private:
       return;
     }
 
-    // 2. Flag vertical non-floor / non-sky structure columns crossing horizon down to floor seam (or bottom edge)
+    // 2. Compute horizontal floor-seam Sobel gradient cue + scan vertical structure columns
+    cv::Mat v_chan, sobel_y;
+    cv::extractChannel(hsv, v_chan, 2);
+    cv::Sobel(v_chan, sobel_y, CV_16S, 0, 1, 3);
+
     const int dv_thresh = std::max(30, 3 * ref_mad + 12);
     const int min_bot = std::min(hsv.rows - 2, horizon_y + 24);
     const int max_top = std::max(2, horizon_y - 18);
@@ -342,6 +369,16 @@ private:
       int gap_rows = 0;
       int first_top = -1;
       int last_obstacle_y = -1;
+      int strong_seam_y = -1;
+      int max_seam_grad = 0;
+
+      for (int r = min_bot; r < hsv.rows - 4; ++r) {
+        const int g = std::abs(static_cast<int>(sobel_y.at<int16_t>(r, sample_x)));
+        if (g > max_seam_grad) {
+          max_seam_grad = g;
+          strong_seam_y = r;
+        }
+      }
 
       for (int y = 8; y < hsv.rows - 4; y += 3) {
         const cv::Vec3b px = hsv.at<cv::Vec3b>(y, sample_x);
@@ -368,6 +405,13 @@ private:
             break;
           }
         }
+      }
+
+      if (first_top >= 0 && above_non_sky >= 6 &&
+          last_obstacle_y < min_bot && strong_seam_y >= min_bot && max_seam_grad >= 65 &&
+          (strong_seam_y - last_obstacle_y) <= 28)
+      {
+        last_obstacle_y = strong_seam_y;
       }
 
       if (first_top >= 0 && above_non_sky >= 6 && last_obstacle_y >= min_bot) {
@@ -639,24 +683,94 @@ private:
       return;
     }
 
-    cv::Mat frame = cv_ptr->image;
-    if (has_undistort_ && frame.cols == undist_w_ && frame.rows == undist_h_) {
-      cv::Mat undist;
-      cv::remap(frame, undist, map1_, map2_, cv::INTER_LINEAR);
-      frame = undist;
-    }
-
     const auto stamp = (msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0)
       ? rclcpp::Time(now).operator builtin_interfaces::msg::Time()
       : msg->header.stamp;
 
+    {
+      std::lock_guard<std::mutex> lock(worker_mutex_);
+      pending_frame_ = cv_ptr->image.clone();
+      pending_stamp_ = stamp;
+      has_pending_frame_ = true;
+    }
+    worker_cv_.notify_one();
+  }
+
+  void worker_loop() {
+    while (true) {
+      cv::Mat frame;
+      builtin_interfaces::msg::Time stamp;
+      {
+        std::unique_lock<std::mutex> lock(worker_mutex_);
+        worker_cv_.wait(lock, [this]() {
+          return stop_worker_ || has_pending_frame_;
+        });
+        if (stop_worker_) {
+          break;
+        }
+        frame = std::move(pending_frame_);
+        stamp = pending_stamp_;
+        has_pending_frame_ = false;
+      }
+      if (!frame.empty()) {
+        process_frame(frame, stamp);
+      }
+    }
+  }
+
+  void process_frame(cv::Mat frame, const builtin_interfaces::msg::Time & stamp) {
+    bool use_undistort = false;
+    int u_w = 0, u_h = 0;
+    cv::Mat m1, m2;
+    bool use_cam = false;
+    double fx = 554.3, fy = 554.3, cx = 320.0, cy = 240.0;
+    double pitch_snapshot = 0.0;
+    double z_snapshot = 2.0;
+    bool odom_snapshot = false;
+    drone_interfaces::msg::MonoScan::SharedPtr flow_scan_snapshot;
+    rclcpp::Time flow_scan_time_snapshot(0, 0, RCL_ROS_TIME);
+
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      use_undistort = has_undistort_;
+      u_w = undist_w_;
+      u_h = undist_h_;
+      if (use_undistort) {
+        m1 = map1_;
+        m2 = map2_;
+      }
+      use_cam = has_cam_info_;
+      fx = cam_fx_;
+      fy = cam_fy_;
+      cx = cam_cx_;
+      cy = cam_cy_;
+      pitch_snapshot = pitch_rad_;
+      z_snapshot = drone_z_;
+      odom_snapshot = has_odom_;
+      flow_scan_snapshot = latest_flow_scan_;
+      flow_scan_time_snapshot = last_flow_scan_time_;
+    }
+
+    has_odom_ = odom_snapshot;
+    drone_z_ = z_snapshot;
+    latest_flow_scan_ = flow_scan_snapshot;
+    last_flow_scan_time_ = flow_scan_time_snapshot;
+
+    if (use_undistort && frame.cols == u_w && frame.rows == u_h) {
+      cv::Mat undist;
+      cv::remap(frame, undist, m1, m2, cv::INTER_LINEAR);
+      frame = undist;
+    }
+
     const double hfov = this->get_parameter("hfov_rad").as_double();
-    const double fx = has_cam_info_ ? cam_fx_ : (frame.cols / (2.0 * std::tan(hfov * 0.5)));
-    const double fy = has_cam_info_ ? cam_fy_ : fx;
-    const double cx = has_cam_info_ ? cam_cx_ : (frame.cols * 0.5);
-    const double cy = has_cam_info_ ? cam_cy_ : (frame.rows * 0.5);
+    if (!use_cam) {
+      fx = frame.cols / (2.0 * std::tan(hfov * 0.5));
+      fy = fx;
+      cx = frame.cols * 0.5;
+      cy = frame.rows * 0.5;
+    }
     const int horizon_y = std::clamp(
-      static_cast<int>(std::round(cy - fy * std::tan(pitch_rad_))),
+      static_cast<int>(std::round(cy - fy * std::tan(pitch_snapshot))),
       40, std::max(41, frame.rows - 40));
 
     drone_interfaces::msg::Detections detections_msg;
@@ -725,6 +839,15 @@ private:
   double pitch_rad_ = 0.0;
   double drone_z_ = 2.0;
   double depth_scale_ = 3.5;
+
+  std::mutex state_mutex_;
+  std::mutex worker_mutex_;
+  std::condition_variable worker_cv_;
+  std::thread worker_thread_;
+  cv::Mat pending_frame_;
+  builtin_interfaces::msg::Time pending_stamp_;
+  bool has_pending_frame_ = false;
+  bool stop_worker_ = false;
 };
 
 int main(int argc, char * argv[]) {

@@ -21,3 +21,4 @@ mavros_node:
       - "vision_pose"
       - "vision_speed"
       - "obstacle_distance"
+      - "distance_sensor"

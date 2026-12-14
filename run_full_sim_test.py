@@ -15,7 +15,7 @@ from rclpy.node import Node
 from rclpy.qos import QoSPresetProfiles
 from std_msgs.msg import Bool, String
 from rosgraph_msgs.msg import Clock
-from sensor_msgs.msg import BatteryState, Image, Imu, LaserScan
+from sensor_msgs.msg import BatteryState, Image, Imu, LaserScan, Range
 from geometry_msgs.msg import Point, PoseStamped, TwistStamped
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from geometry_msgs.msg import PointStamped
@@ -54,7 +54,9 @@ class SimTestHarness(Node):
         self.bat_pub = self.create_publisher(BatteryState, '/battery', 10)
         self.warn_pub = self.create_publisher(Bool, '/collision_warning', 10)
         self.odom_pub = self.create_publisher(Odometry, '/odom', 10)
-        self.front_img_pub = self.create_publisher(Image, '/camera/front/image_raw', sensor_qos)
+        self.imu_pub = self.create_publisher(Imu, '/imu/data', 10)
+        self.range_pub = self.create_publisher(Range, '/rangefinder', sensor_qos)
+        self.front_img_pub = self.create_publisher(Image, '/camera/front/image_raw', 10)
         self.down_img_pub = self.create_publisher(Image, '/camera/downward/image_raw', sensor_qos)
         self.cmd_pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
         self.vis_odom_pub = self.create_publisher(Odometry, '/visual_odom', 10)
@@ -75,6 +77,9 @@ class SimTestHarness(Node):
         self.create_subscription(String, '/behavior_command', self._cb_behavior, 10)
         self.create_subscription(TwistStamped, '/cmd_vel', self._cb_cmd, 10)
         self.create_subscription(Odometry, '/odom', self._cb_odom, 10)
+        self.create_subscription(Odometry, '/local_pose', self._cb_local_pose, 10)
+        self.create_subscription(Odometry, '/visual_odom', self._cb_vis_odom, 10)
+        self.create_subscription(Detections, '/detections', self._cb_detections, 10)
         self.create_subscription(Imu, '/imu/data', self._cb_imu, sensor_qos)
         self.create_subscription(Clock, '/clock', self._cb_clock, 10)
         self.create_subscription(Image, '/camera/front/image_raw', self._cb_front_img, sensor_qos)
@@ -97,6 +102,9 @@ class SimTestHarness(Node):
         self.behavior = None
         self.last_cmd = None
         self.last_odom = None
+        self.last_local_pose = None
+        self.last_vis_odom = None
+        self.last_detections = None
         self.last_imu = None
         self.last_clock = None
         self.last_front_img = None
@@ -148,6 +156,16 @@ class SimTestHarness(Node):
     def _cb_odom(self, msg):
         self.last_odom = msg
 
+    def _cb_local_pose(self, msg):
+        self.last_local_pose = msg
+
+    def _cb_vis_odom(self, msg):
+        self.last_vis_odom = msg
+
+    def _cb_detections(self, msg):
+        if msg.detections:
+            self.last_detections = msg
+
     def _cb_imu(self, msg):
         self.last_imu = msg
 
@@ -179,10 +197,12 @@ def spin_for(node: Node, seconds: float):
         rclpy.spin_once(node, timeout_sec=0.05)
 
 
-def wait_for_subs(node: Node, pubs, timeout: float = 4.0):
+def wait_for_subs(node: Node, pubs, timeout: float = 5.0, topics=()):
     end = time.time() + timeout
     while time.time() < end:
-        if all(p.get_subscription_count() >= 1 for p in pubs):
+        subs_ok = all(p.get_subscription_count() >= 1 for p in pubs)
+        pubs_ok = all(node.count_publishers(t) >= 1 for t in topics)
+        if subs_ok and pubs_ok:
             return True
         rclpy.spin_once(node, timeout_sec=0.05)
     return False
@@ -549,7 +569,14 @@ def run_suite() -> int:
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
     ]
     try:
-        wait_for_subs(node, [node.odom_pub, node.det_pub, node.mono_scan_pub, node.vis_odom_pub])
+        wait_for_subs(
+            node,
+            [node.odom_pub, node.det_pub, node.vis_odom_pub],
+            topics=('/mavros/vision_pose/pose', '/mavros/obstacle/send', '/occupancy_grid'))
+        # Both occupancy_manager and ardupilot_mavros_bridge subscribe to /mono_scan
+        end_ms = time.time() + 5.0
+        while time.time() < end_ms and node.mono_scan_pub.get_subscription_count() < 2:
+            rclpy.spin_once(node, timeout_sec=0.05)
         odom_fp = Odometry()
         odom_fp.header.frame_id = 'odom'
         odom_fp.pose.pose.position.z = 2.0
@@ -591,7 +618,7 @@ def run_suite() -> int:
         one_shot.ranges[12] = 1.5
         one_shot.valid = [True] * 24
         node.mono_scan_pub.publish(one_shot)
-        for _ in range(10):
+        for _ in range(25):
             spin_for(node, 0.05)
             if node.occ_raw is not None:
                 break
@@ -603,12 +630,17 @@ def run_suite() -> int:
         vo = Odometry()
         vo.header.frame_id = 'odom'
         vo.pose.pose.position.x = 1.25
-        for _ in range(5):
+        node.mav_vp = None
+        node.mav_obs = None
+        for _ in range(15):
             vo.header.stamp = node.get_clock().now().to_msg()
             one_shot.header.stamp = vo.header.stamp
             node.vis_odom_pub.publish(vo)
             node.mono_scan_pub.publish(one_shot)
             spin_for(node, 0.08)
+            if (node.mav_vp is not None and abs(node.mav_vp.pose.position.x - 1.25) < 0.05 and
+                    node.mav_obs is not None and len(node.mav_obs.ranges) == 24):
+                break
         relay_ok = (node.mav_vp is not None and abs(node.mav_vp.pose.position.x - 1.25) < 0.05 and
                     node.mav_obs is not None and len(node.mav_obs.ranges) == 24)
         check('Test 10c: Hardware VIO & OBSTACLE_DISTANCE Relay', relay_ok)
@@ -627,7 +659,11 @@ def run_suite() -> int:
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
     ]
     try:
-        spin_for(node, 1.0)
+        wait_for_subs(
+            node,
+            [node.odom_pub, node.occ_pub, node.wp_pub, node.imu_pub, node.range_pub, node.down_img_pub, node.front_img_pub],
+            topics=('/planned_path', '/local_pose', '/visual_odom', '/detections'))
+        spin_for(node, 0.5)
         # 11a: Lower-FOV-clipped close wall (y=60..476, height=416) must NOT report ~5.8m FOV bound
         odom_v8 = Odometry()
         odom_v8.header.frame_id = 'odom'
@@ -725,7 +761,8 @@ def run_suite() -> int:
     node.reset_observations()
     mc_proc = [subprocess.Popen(['ros2', 'run', 'isdc_autonomy', 'mission_controller'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
     try:
-        spin_for(node, 0.8)
+        wait_for_subs(node, [node.odom_pub, node.occ_pub, node.mono_scan_pub], topics=('/cmd_vel',))
+        spin_for(node, 0.4)
         grid_sb = OccupancyGrid()
         grid_sb.header.frame_id = 'odom'
         grid_sb.info.resolution = 0.25
@@ -775,6 +812,156 @@ def run_suite() -> int:
               f'cmd_vx={node.last_cmd.twist.linear.x:.2f}' if node.last_cmd else 'none')
     finally:
         stop_procs(mc_proc)
+
+    # Phase I: V9 Snapped-Goal Preservation, 3D Roll/Pitch StateEstimator, Rangefinder Flow & Sunlit Wall (Test 12)
+    node.reset_observations()
+    v9_procs = [
+        subprocess.Popen(['ros2', 'run', 'planning_pkg', 'path_planner'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+        subprocess.Popen(['ros2', 'run', 'navigation_pkg', 'state_estimator'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+        subprocess.Popen(['ros2', 'run', 'vision_pkg', 'downward_vision_node'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+        subprocess.Popen(['ros2', 'run', 'vision_pkg', 'detector_node'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+    ]
+    try:
+        wait_for_subs(
+            node,
+            [node.odom_pub, node.occ_pub, node.wp_pub, node.imu_pub, node.range_pub, node.down_img_pub, node.front_img_pub],
+            topics=('/planned_path', '/local_pose', '/visual_odom', '/detections'))
+        spin_for(node, 0.5)
+        # 12a: PathPlanner keeps snapped goal out of lethal corner instead of overwriting back to raw corner
+        grid_c = OccupancyGrid()
+        grid_c.header.frame_id = 'odom'
+        grid_c.info.resolution = 0.25
+        grid_c.info.width = 60
+        grid_c.info.height = 60
+        grid_c.info.origin.position.x = -7.5
+        grid_c.info.origin.position.y = -7.5
+        grid_c.info.origin.orientation.w = 1.0
+        c_data = [0] * (60 * 60)
+        for gy in range(48, 60):
+            for gx in range(48, 60):
+                c_data[gy * 60 + gx] = 100
+        grid_c.data = c_data
+        odom_c = Odometry()
+        odom_c.header.frame_id = 'odom'
+        odom_c.pose.pose.position.x = 0.0
+        odom_c.pose.pose.position.y = 0.0
+        odom_c.pose.pose.position.z = 2.5
+        odom_c.pose.pose.orientation.w = 1.0
+        goal_c = Point(x=5.5, y=5.5, z=2.5)
+        node.planned_path = None
+        for _ in range(8):
+            now_msg = node.get_clock().now().to_msg()
+            odom_c.header.stamp = now_msg
+            grid_c.header.stamp = now_msg
+            node.odom_pub.publish(odom_c)
+            node.occ_pub.publish(grid_c)
+            node.wp_pub.publish(goal_c)
+            spin_for(node, 0.1)
+        snap_ok = False
+        snap_info = 'none'
+        if node.planned_path is not None and len(node.planned_path.poses) >= 2:
+            ep = node.planned_path.poses[-1].pose.position
+            gx = int(math.floor((ep.x + 7.5) / 0.25))
+            gy = int(math.floor((ep.y + 7.5) / 0.25))
+            ec = c_data[gy * 60 + gx] if (0 <= gx < 60 and 0 <= gy < 60) else -1
+            snap_d = math.hypot(ep.x - 5.5, ep.y - 5.5)
+            snap_ok = (0 <= ec < 72 and 0.35 < snap_d <= 3.2)
+            snap_info = f'end=({ep.x:.2f},{ep.y:.2f}) cost={ec} d={snap_d:.2f}'
+        check('Test 12a: PathPlanner Keeps Snapped Safe Goal Out of Lethal Corner', snap_ok, snap_info)
+
+        # 12b: StateEstimator preserves 3D roll/pitch from /imu/data onto /local_pose
+        r_ref, p_ref, y_ref = 0.25, -0.20, 0.50
+        cy_q, sy_q = math.cos(y_ref * 0.5), math.sin(y_ref * 0.5)
+        cp_q, sp_q = math.cos(p_ref * 0.5), math.sin(p_ref * 0.5)
+        cr_q, sr_q = math.cos(r_ref * 0.5), math.sin(r_ref * 0.5)
+        imu_3d = Imu()
+        imu_3d.header.frame_id = 'base_link'
+        imu_3d.orientation.w = cr_q * cp_q * cy_q + sr_q * sp_q * sy_q
+        imu_3d.orientation.x = sr_q * cp_q * cy_q - cr_q * sp_q * sy_q
+        imu_3d.orientation.y = cr_q * sp_q * cy_q + sr_q * cp_q * sy_q
+        imu_3d.orientation.z = cr_q * cp_q * sy_q - sr_q * sp_q * cy_q
+        odom_c.pose.pose.orientation.z = sy_q
+        odom_c.pose.pose.orientation.w = cy_q
+        node.last_local_pose = None
+        for _ in range(6):
+            now_msg = node.get_clock().now().to_msg()
+            odom_c.header.stamp = now_msg
+            imu_3d.header.stamp = now_msg
+            node.odom_pub.publish(odom_c)
+            node.imu_pub.publish(imu_3d)
+            spin_for(node, 0.08)
+        att_ok = False
+        if node.last_local_pose is not None:
+            q = node.last_local_pose.pose.pose.orientation
+            roll_out = math.atan2(2.0 * (q.w * q.x + q.y * q.z), 1.0 - 2.0 * (q.x * q.x + q.y * q.y))
+            sinp_out = max(-1.0, min(1.0, 2.0 * (q.w * q.y - q.z * q.x)))
+            pitch_out = math.asin(sinp_out)
+            att_ok = (abs(roll_out - r_ref) < 0.05 and abs(pitch_out - p_ref) < 0.05)
+        check('Test 12b: StateEstimator Preserves 3D Roll/Pitch in /local_pose', att_ok)
+
+        # 12c: DownwardVision scales flow via /rangefinder & rejects <0.30px stationary jitter + Sunlit Wall async
+        rng = Range()
+        rng.header.frame_id = 'base_link'
+        rng.min_range = 0.1
+        rng.max_range = 10.0
+        rng.range = 4.0
+        odom_d = Odometry()
+        odom_d.header.frame_id = 'odom'
+        odom_d.pose.pose.position.z = 1.0
+        odom_d.pose.pose.orientation.w = 1.0
+        tex = np.zeros((240, 320, 3), dtype=np.uint8)
+        for yy in range(0, 240, 24):
+            for xx in range(0, 320, 24):
+                if ((xx // 24) + (yy // 24)) % 2 == 0:
+                    cv2.rectangle(tex, (xx + 3, yy + 3), (xx + 19, yy + 19), (220, 220, 220), -1)
+        node.last_vis_odom = None
+        for step_idx in range(3):
+            shifted = np.roll(tex, shift=-10 * step_idx, axis=0)
+            now_msg = node.get_clock().now().to_msg()
+            odom_d.header.stamp = now_msg
+            rng.header.stamp = now_msg
+            node.odom_pub.publish(odom_d)
+            node.range_pub.publish(rng)
+            node.down_img_pub.publish(make_bgr_image_msg(node, shifted, 'downward_camera_optical'))
+            spin_for(node, 0.12)
+        vo_range_ok = (node.last_vis_odom is not None and abs(node.last_vis_odom.pose.pose.position.z - 4.0) < 0.15)
+        # Repeat stationary textured frame twice to confirm 0.30 px deadband yields zero velocity
+        for _ in range(3):
+            now_msg = node.get_clock().now().to_msg()
+            odom_d.header.stamp = now_msg
+            rng.header.stamp = now_msg
+            node.odom_pub.publish(odom_d)
+            node.range_pub.publish(rng)
+            node.down_img_pub.publish(make_bgr_image_msg(node, tex, 'downward_camera_optical'))
+            spin_for(node, 0.12)
+        vo_deadband_ok = (node.last_vis_odom is not None and abs(node.last_vis_odom.twist.twist.linear.x) < 0.05)
+
+        # Reset level IMU so detector horizon stays nominal before testing sunlit CAD wall segmentation
+        imu_level = Imu()
+        imu_level.header.frame_id = 'base_link'
+        imu_level.orientation.w = 1.0
+        for _ in range(3):
+            imu_level.header.stamp = node.get_clock().now().to_msg()
+            node.imu_pub.publish(imu_level)
+            spin_for(node, 0.05)
+
+        sunlit_img = np.zeros((480, 640, 3), dtype=np.uint8)
+        sunlit_img[0:220, :] = (218, 218, 218)     # Sky (S=0, V=218)
+        sunlit_img[220:480, :] = (165, 165, 165)   # Floor (S=0, V=165)
+        sunlit_img[60:390, 220:420] = (205, 208, 210)  # Sunlit CAD wall (S~4, V~210)
+        node.last_detections = None
+        for _ in range(10):
+            node.front_img_pub.publish(make_bgr_image_msg(node, sunlit_img, 'front_camera_optical'))
+            spin_for(node, 0.14)
+            if node.last_detections is not None and any(d.label == 'wall' for d in node.last_detections.detections):
+                break
+        sunlit_wall_ok = (node.last_detections is not None and
+                          any(d.label == 'wall' for d in node.last_detections.detections))
+        check('Test 12c: Rangefinder Flow Scaling, 0.3px Deadband & Async Sunlit Wall Detection',
+              vo_range_ok and vo_deadband_ok and sunlit_wall_ok,
+              f'range={vo_range_ok} deadband={vo_deadband_ok} sunlit_wall={sunlit_wall_ok}')
+    finally:
+        stop_procs(v9_procs)
 
     node.destroy_node()
     rclpy.shutdown()

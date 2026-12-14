@@ -14,6 +14,7 @@
 #include "sensor_msgs/msg/camera_info.hpp"
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/imu.hpp"
+#include "sensor_msgs/msg/range.hpp"
 
 namespace {
 double median_val(std::vector<double> & v) {
@@ -72,12 +73,23 @@ public:
         gyro_y_ = msg.angular_velocity.y;
       });
 
+    range_sub_ = this->create_subscription<sensor_msgs::msg::Range>(
+      "/rangefinder", sensor_qos, [this](const sensor_msgs::msg::Range & msg) {
+        if (std::isfinite(msg.range) && msg.range > 0.05f &&
+            (msg.max_range <= msg.min_range || (msg.range >= msg.min_range && msg.range <= msg.max_range)))
+        {
+          range_z_ = msg.range;
+          last_range_time_ = this->now();
+          has_range_ = true;
+        }
+      });
+
     vis_odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>("/visual_odom", 10);
     landing_pub_ = this->create_publisher<geometry_msgs::msg::PointStamped>("/landing_target", 10);
 
     RCLCPP_INFO(
       this->get_logger(),
-      "DownwardVisionNode started (barometer-scaled flow + ArUco ID=%ld) on %s",
+      "DownwardVisionNode started (barometer/rangefinder-scaled flow + ArUco ID=%ld) on %s",
       this->get_parameter("marker_id").as_int(), topic.c_str());
   }
 
@@ -203,13 +215,17 @@ private:
         // Pitch (+gyro_y) shifts ground along image Y (dv < 0); Roll (+gyro_x) shifts ground along image X (du < 0)
         const double du_med = clean_du + gyro_x_ * fx * dt;
         const double dv_med = clean_dv + gyro_y_ * fy * dt;
+        const double gated_du = (std::abs(du_med) < 0.30) ? 0.0 : du_med;
+        const double gated_dv = (std::abs(dv_med) < 0.30) ? 0.0 : dv_med;
+
         const bool fresh_aruco = has_aruco_alt_ && ((stamp - last_aruco_time_).seconds() < 0.6);
-        const double ref_z = fresh_aruco ? last_aruco_alt_ : baro_z_;
+        const bool fresh_range = has_range_ && ((this->now() - last_range_time_).seconds() < 0.5);
+        const double ref_z = fresh_aruco ? last_aruco_alt_ : (fresh_range ? range_z_ : baro_z_);
         const double z_scale = std::max(this->get_parameter("min_scale_alt_m").as_double(), ref_z);
 
         // Ground image shifts opposite to drone motion
-        const double vx_body = (dv_med / (fy * dt)) * z_scale;
-        const double vy_body = (du_med / (fx * dt)) * z_scale;
+        const double vx_body = (gated_dv / (fy * dt)) * z_scale;
+        const double vy_body = (gated_du / (fx * dt)) * z_scale;
         const double cos_y = std::cos(yaw_);
         const double sin_y = std::sin(yaw_);
         const double vx_enu = vx_body * cos_y - vy_body * sin_y;
@@ -261,6 +277,7 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr cam_info_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::Range>::SharedPtr range_sub_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr vis_odom_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PointStamped>::SharedPtr landing_pub_;
 
@@ -268,7 +285,10 @@ private:
   cv::Mat prev_gray_;
   rclcpp::Time last_stamp_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_aruco_time_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time last_range_time_{0, 0, RCL_ROS_TIME};
   double baro_z_ = 0.0;
+  double range_z_ = 0.0;
+  bool has_range_ = false;
   double last_aruco_alt_ = 0.0;
   bool has_aruco_alt_ = false;
   double yaw_ = 0.0;

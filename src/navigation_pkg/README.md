@@ -11,8 +11,8 @@ State estimation, distance estimation, local mapping, and path execution package
 - **Parameters:** `distance_k` (`500.0`), `min_distance` (`0.2` m), `velocity_scale` (`0.02`)
 
 ### 2. `state_estimator` (`src/state_estimator.cpp`)
-- **Subscribes:** `/odom`, `/visual_odom`, `/imu/data`, `/gps/fix`
-- **Publishes:** `/local_pose` (`nav_msgs::msg::Odometry`, 50 Hz)
+- **Subscribes:** `/odom` (`SensorDataQoS`), `/visual_odom`, `/imu/data` (`SensorDataQoS`), `/gps/fix`
+- **Publishes:** `/local_pose` (`nav_msgs::msg::Odometry`, 50 Hz, preserving full 3D roll/pitch alongside aligned ENU yaw)
 - **Parameters:** `vo_blend_alpha` (`0.3`)
 
 ### 3. `local_map_builder` (`src/local_map_builder.cpp`)

@@ -7,8 +7,8 @@ ESDF-weighted A\* + Uniform Cubic B-Spline trajectory generation and costmap-val
 ### 1. `path_planner` (`src/path_planner.cpp`)
 - **Subscribes:** `pose_topic` (`"/odom"` or `"/local_pose"`), `/mission_waypoint`, `/occupancy_grid`
 - **Publishes:** `/planned_path` (`nav_msgs::msg::Path`, 10 Hz), `/safe_waypoint` (`geometry_msgs::msg::PointStamped`)
-- **Parameters:** `lethal_cost_threshold` (`95`), `los_cost_threshold` (`76`), `replan_cost_threshold` (`60`), `lookahead_distance` (`1.45` m), `replan_improvement_ratio` (`0.88`), `esdf_weight` (`0.12`), `pose_topic`
-- **Behavior:** Runs 8-connected ESDF-weighted A\* (strictly outward `<= 3.5`-cell `95..99` buffer escape that never tunnels across `cost=100` raw wall cores), string-pulls line-of-sight segments, and refines waypoints with a collision-checked Uniform Cubic B-Spline smoother.
+- **Parameters:** `lethal_cost_threshold` (`95`), `los_cost_threshold` (`58`), `replan_cost_threshold` (`72`), `lookahead_distance` (`1.45` m), `replan_improvement_ratio` (`0.88`), `esdf_weight` (`0.18`), `pose_topic`
+- **Behavior:** Runs 8-connected ESDF-weighted A\* (strictly outward `<= 3.5`-cell `95..99` buffer escape that never tunnels across `cost=100` raw wall cores), preserves goals snapped outside lethal corners (`goal_snapped`), string-pulls line-of-sight segments, and refines waypoints with a collision-checked Uniform Cubic B-Spline smoother.
 
 ### 2. `behavior_manager` (`src/behavior_manager.cpp`)
 - **Subscribes:** `/collision_warning`, `/tracked_objects_enriched`, `/flow_status`, `/occupancy_grid`, `pose_topic`, `/battery`, `/mission_state`

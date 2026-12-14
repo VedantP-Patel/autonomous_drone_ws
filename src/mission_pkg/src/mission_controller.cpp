@@ -80,6 +80,8 @@ public:
     last_landing_target_time_(0, 0, RCL_ROS_TIME),
     last_odom_time_(0, 0, RCL_ROS_TIME),
     last_progress_time_(0, 0, RCL_ROS_TIME),
+    wp_avoid_window_start_(0, 0, RCL_ROS_TIME),
+    wp_progress_time_(0, 0, RCL_ROS_TIME),
     state_(MissionState::TAKEOFF),
     resume_state_(MissionState::TAKEOFF)
   {
@@ -435,7 +437,7 @@ private:
     }
     const auto & poses = latest_path_->poses;
     const auto & last_p = poses.back().pose.position;
-    if (std::hypot(last_p.x - goal.x, last_p.y - goal.y) > 1.5) {
+    if (std::hypot(last_p.x - goal.x, last_p.y - goal.y) > 3.2) {
       return goal;
     }
 
@@ -460,7 +462,7 @@ private:
         return {poses[i].pose.position.x, poses[i].pose.position.y, goal.z};
       }
     }
-    return goal;
+    return {last_p.x, last_p.y, goal.z};
   }
 
   bool fly_toward(
@@ -649,60 +651,93 @@ private:
         state_ != MissionState::AVOID_OBSTACLE &&
         avoid_cooldown_ok)
     {
-      resume_state_ = state_;
-      avoid_from_stall_ = stalled || scan_urgent;
-      if (flow_fresh && std::abs(latest_flow_.steer_bias) > 0.12f) {
-        avoid_steer_sign_ = (latest_flow_.steer_bias >= 0.0f) ? 1.0 : -1.0;
-      } else {
-        avoid_steer_sign_ = scan_open_side;
+      bool skip_to_next_wp = false;
+      if (state_ == MissionState::FLY_TO_WAYPOINT && current_wp_idx_ < waypoints_.size()) {
+        if (wp_avoid_idx_ != current_wp_idx_ ||
+            wp_avoid_window_start_.nanoseconds() == 0 ||
+            (this->now() - wp_avoid_window_start_).seconds() > 18.0)
+        {
+          wp_avoid_idx_ = current_wp_idx_;
+          wp_avoid_count_ = 1;
+          wp_avoid_window_start_ = this->now();
+        } else {
+          wp_avoid_count_++;
+        }
+        const auto & g = waypoints_[current_wp_idx_];
+        const double dist_to_goal = std::hypot(g.x - current_x_, g.y - current_y_);
+        if (wp_avoid_count_ >= 3 && dist_to_goal <= 2.2) {
+          RCLCPP_WARN(
+            this->get_logger(),
+            "Waypoint %zu unreachable/blocked after %d avoids (dist=%.2fm); advancing mission.",
+            current_wp_idx_, wp_avoid_count_, dist_to_goal);
+          wp_avoid_count_ = 0;
+          has_avoid_target_ = false;
+          avoid_from_stall_ = false;
+          has_progress_anchor_ = false;
+          has_wp_progress_ = false;
+          current_wp_idx_++;
+          if (current_wp_idx_ >= waypoints_.size()) {
+            set_state(MissionState::RETURN_HOME);
+          }
+          skip_to_next_wp = true;
+        }
       }
-      double ox = avoid_from_stall_ ? -0.9 : avoidance_offset_.x;
-      double oy = avoidance_offset_.y;
-      if (oy == 0.0 && avoidance_offset_.z == 0.0) {
-        oy = 1.2 * avoid_steer_sign_;
-      }
-      const double h_step = std::hypot(ox, oy);
-      if (h_step > 1.5) {
-        const double scale = 1.5 / h_step;
-        ox *= scale;
-        oy *= scale;
-      }
-      const double oz = avoidance_offset_.z;
-      const double cos_y = std::cos(current_yaw_);
-      const double sin_y = std::sin(current_yaw_);
+      if (!skip_to_next_wp) {
+        resume_state_ = state_;
+        avoid_from_stall_ = stalled || scan_urgent;
+        if (flow_fresh && std::abs(latest_flow_.steer_bias) > 0.12f) {
+          avoid_steer_sign_ = (latest_flow_.steer_bias >= 0.0f) ? 1.0 : -1.0;
+        } else {
+          avoid_steer_sign_ = scan_open_side;
+        }
+        double ox = avoid_from_stall_ ? -0.9 : avoidance_offset_.x;
+        double oy = avoidance_offset_.y;
+        if (oy == 0.0 && avoidance_offset_.z == 0.0) {
+          oy = 1.2 * avoid_steer_sign_;
+        }
+        const double h_step = std::hypot(ox, oy);
+        if (h_step > 1.5) {
+          const double scale = 1.5 / h_step;
+          ox *= scale;
+          oy *= scale;
+        }
+        const double oz = avoidance_offset_.z;
+        const double cos_y = std::cos(current_yaw_);
+        const double sin_y = std::sin(current_yaw_);
 
-      const std::pair<double, double> cands[4] = {
-        {ox, oy},
-        {0.0, 1.35 * avoid_steer_sign_},
-        {0.0, -1.35 * avoid_steer_sign_},
-        {-0.95, 0.45 * avoid_steer_sign_}
-      };
-      double best_wx = current_x_ + (ox * cos_y - oy * sin_y);
-      double best_wy = current_y_ + (ox * sin_y + oy * cos_y);
-      int best_c = 101;
-      for (const auto & cand : cands) {
-        const double wx = current_x_ + (cand.first * cos_y - cand.second * sin_y);
-        const double wy = current_y_ + (cand.first * sin_y + cand.second * cos_y);
-        const int c = sample_grid_cost(wx, wy);
-        if (c < 0) {
-          best_wx = wx;
-          best_wy = wy;
-          break;
+        const std::pair<double, double> cands[4] = {
+          {ox, oy},
+          {0.0, 1.35 * avoid_steer_sign_},
+          {0.0, -1.35 * avoid_steer_sign_},
+          {-0.95, 0.45 * avoid_steer_sign_}
+        };
+        double best_wx = current_x_ + (ox * cos_y - oy * sin_y);
+        double best_wy = current_y_ + (ox * sin_y + oy * cos_y);
+        int best_c = 101;
+        for (const auto & cand : cands) {
+          const double wx = current_x_ + (cand.first * cos_y - cand.second * sin_y);
+          const double wy = current_y_ + (cand.first * sin_y + cand.second * cos_y);
+          const int c = sample_grid_cost(wx, wy);
+          if (c < 0) {
+            best_wx = wx;
+            best_wy = wy;
+            break;
+          }
+          if (c < best_c) {
+            best_c = c;
+            best_wx = wx;
+            best_wy = wy;
+          }
         }
-        if (c < best_c) {
-          best_c = c;
-          best_wx = wx;
-          best_wy = wy;
-        }
+        avoid_target_.x = best_wx;
+        avoid_target_.y = best_wy;
+        avoid_target_.z = std::clamp(current_z_ + oz, 1.5, 3.2);
+        avoid_enter_time_ = this->now();
+        has_avoid_target_ = true;
+        has_progress_anchor_ = false;
+        just_entered_avoid = true;
+        set_state(MissionState::AVOID_OBSTACLE);
       }
-      avoid_target_.x = best_wx;
-      avoid_target_.y = best_wy;
-      avoid_target_.z = std::clamp(current_z_ + oz, 1.5, 3.2);
-      avoid_enter_time_ = this->now();
-      has_avoid_target_ = true;
-      has_progress_anchor_ = false;
-      just_entered_avoid = true;
-      set_state(MissionState::AVOID_OBSTACLE);
     }
 
     switch (state_) {
@@ -721,13 +756,50 @@ private:
           set_state(MissionState::RETURN_HOME);
         } else {
           const Waypoint & goal = waypoints_[current_wp_idx_];
+          const double dist_to_goal = std::hypot(goal.x - current_x_, goal.y - current_y_);
+          if (!has_wp_progress_ || wp_progress_idx_ != current_wp_idx_) {
+            wp_progress_idx_ = current_wp_idx_;
+            wp_best_goal_dist_ = dist_to_goal;
+            wp_progress_time_ = this->now();
+            has_wp_progress_ = true;
+          } else if (dist_to_goal + 0.35 < wp_best_goal_dist_) {
+            wp_best_goal_dist_ = dist_to_goal;
+            wp_progress_time_ = this->now();
+          } else if (dist_to_goal <= 2.5 && (this->now() - wp_progress_time_).seconds() >= 14.0) {
+            RCLCPP_WARN(
+              this->get_logger(),
+              "Waypoint %zu stalled near goal (dist=%.2fm for 14s); advancing mission.",
+              current_wp_idx_, dist_to_goal);
+            wp_avoid_count_ = 0;
+            has_wp_progress_ = false;
+            has_progress_anchor_ = false;
+            current_wp_idx_++;
+            if (current_wp_idx_ >= waypoints_.size()) {
+              set_state(MissionState::RETURN_HOME);
+            }
+            break;
+          }
+
+          Waypoint effective_goal = goal;
+          const bool path_fresh_local = has_path_ && latest_path_ && !latest_path_->poses.empty() &&
+            (this->now() - last_path_time_).seconds() <= 1.5;
+          if (path_fresh_local) {
+            const auto & last_p = latest_path_->poses.back().pose.position;
+            const double d_snap = std::hypot(last_p.x - goal.x, last_p.y - goal.y);
+            if (d_snap <= 3.2 && d_snap > 0.35) {
+              effective_goal = {last_p.x, last_p.y, goal.z};
+            }
+          }
+
           const Waypoint carrot = select_lookahead(goal);
-          if (fly_toward(carrot, goal, params_.waypoint_tolerance, cmd)) {
+          if (fly_toward(carrot, effective_goal, params_.waypoint_tolerance, cmd)) {
             hover_start_time_ = this->now();
+            wp_avoid_count_ = 0;
+            has_wp_progress_ = false;
             RCLCPP_INFO(
               this->get_logger(),
               "Reached waypoint %zu (%.1f, %.1f, %.1f) at yaw %.2f rad. Hovering...",
-              current_wp_idx_, goal.x, goal.y, goal.z, current_yaw_);
+              current_wp_idx_, effective_goal.x, effective_goal.y, effective_goal.z, current_yaw_);
             set_state(MissionState::HOVER);
           }
         }
@@ -740,8 +812,24 @@ private:
           "Hovering at (%.2f, %.2f, %.2f), yaw: %.2f rad...",
           current_x_, current_y_, current_z_, current_yaw_);
 
-        if ((this->now() - hover_start_time_).seconds() >= params_.hover_duration) {
+        const double hover_elapsed = (this->now() - hover_start_time_).seconds();
+        if (hover_elapsed >= params_.hover_duration * 0.5 && hover_elapsed < params_.hover_duration) {
+          const Waypoint & next_wp =
+            (current_wp_idx_ + 1 < waypoints_.size()) ? waypoints_[current_wp_idx_ + 1] : home_;
+          const double dx_next = next_wp.x - current_x_;
+          const double dy_next = next_wp.y - current_y_;
+          if (std::hypot(dx_next, dy_next) > 0.5) {
+            const double next_yaw = std::atan2(dy_next, dx_next);
+            const double yaw_err = normalize_angle(next_yaw - current_yaw_);
+            cmd.twist.angular.z = std::clamp(
+              params_.kp_yaw * yaw_err, -params_.max_yaw_rate, params_.max_yaw_rate);
+          }
+        }
+
+        if (hover_elapsed >= params_.hover_duration) {
           current_wp_idx_++;
+          wp_avoid_count_ = 0;
+          has_wp_progress_ = false;
           if (current_wp_idx_ >= waypoints_.size()) {
             RCLCPP_INFO(this->get_logger(), "All waypoints complete! Returning home.");
             set_state(MissionState::RETURN_HOME);
@@ -889,6 +977,8 @@ private:
   rclcpp::Time last_landing_target_time_;
   rclcpp::Time last_odom_time_;
   rclcpp::Time last_progress_time_;
+  rclcpp::Time wp_avoid_window_start_;
+  rclcpp::Time wp_progress_time_;
 
   MissionState state_;
   MissionState resume_state_;
@@ -910,9 +1000,13 @@ private:
     {0.0, 0.0, 2.5}
   };
   size_t current_wp_idx_ = 0;
+  size_t wp_avoid_idx_ = 0;
+  size_t wp_progress_idx_ = 0;
+  int wp_avoid_count_ = 0;
 
   double current_x_ = 0.0, current_y_ = 0.0, current_z_ = 0.0, current_yaw_ = 0.0;
   double progress_x_ = 0.0, progress_y_ = 0.0;
+  double wp_best_goal_dist_ = 1e9;
   double prev_cmd_vx_ = 0.0, prev_cmd_vy_ = 0.0, prev_cmd_vz_ = 0.0, prev_cmd_wz_ = 0.0;
   double avoid_steer_sign_ = 1.0;
   FailsafeLevel failsafe_level_ = FailsafeLevel::NONE;
@@ -929,6 +1023,7 @@ private:
   bool has_flow_ = false;
   bool has_landing_target_ = false;
   bool has_progress_anchor_ = false;
+  bool has_wp_progress_ = false;
   bool fcu_land_detected_ = false;
 };
 

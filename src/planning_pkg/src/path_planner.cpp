@@ -22,11 +22,11 @@ class PathPlanner : public rclcpp::Node {
 public:
   PathPlanner() : Node("path_planner") {
     this->declare_parameter("lethal_cost_threshold", 95);
-    this->declare_parameter("los_cost_threshold", 76);
-    this->declare_parameter("replan_cost_threshold", 60);
+    this->declare_parameter("los_cost_threshold", 58);
+    this->declare_parameter("replan_cost_threshold", 72);
     this->declare_parameter("lookahead_distance", 1.45);
     this->declare_parameter("replan_improvement_ratio", 0.88);
-    this->declare_parameter("esdf_weight", 0.12);
+    this->declare_parameter("esdf_weight", 0.18);
     this->declare_parameter("pose_topic", "/odom");
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
@@ -227,9 +227,10 @@ private:
       }
     }
 
+    bool goal_snapped = false;
     if (cell_cost(g, gx, gy) >= lethal) {
       bool found = false;
-      for (int r = 1; r <= 8 && !found; ++r) {
+      for (int r = 1; r <= 10 && !found; ++r) {
         for (int dy = -r; dy <= r && !found; ++dy) {
           for (int dx = -r; dx <= r && !found; ++dx) {
             const int nx = gx + dx, ny = gy + dy;
@@ -237,6 +238,7 @@ private:
               gx = nx;
               gy = ny;
               found = true;
+              goal_snapped = true;
             }
           }
         }
@@ -318,7 +320,7 @@ private:
     std::reverse(raw.begin(), raw.end());
     if (!raw.empty()) {
       raw.front() = current_pos_;
-      if (clamped_goal.x == goal_world.x && clamped_goal.y == goal_world.y) {
+      if (!goal_snapped && clamped_goal.x == goal_world.x && clamped_goal.y == goal_world.y) {
         raw.back() = goal_world;
       }
     }
@@ -339,7 +341,7 @@ private:
         los_pts.push_back(raw[furthest]);
         anchor = furthest;
       }
-      if (clamped_goal.x != goal_world.x || clamped_goal.y != goal_world.y) {
+      if (!goal_snapped && (clamped_goal.x != goal_world.x || clamped_goal.y != goal_world.y)) {
         los_pts.push_back(goal_world);
       }
     }

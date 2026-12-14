@@ -10,10 +10,15 @@
 #include "geometry_msgs/msg/twist_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "sensor_msgs/msg/battery_state.hpp"
+#include "sensor_msgs/msg/range.hpp"
 #include "std_msgs/msg/bool.hpp"
 #include "drone_interfaces/msg/mono_scan.hpp"
 
 #include "px4_msgs/msg/battery_status.hpp"
+#if __has_include("px4_msgs/msg/distance_sensor.hpp")
+#include "px4_msgs/msg/distance_sensor.hpp"
+#define HAVE_PX4_DISTANCE_SENSOR 1
+#endif
 #include "px4_msgs/msg/landing_target_pose.hpp"
 #include "px4_msgs/msg/offboard_control_mode.hpp"
 #if __has_include("px4_msgs/msg/obstacle_distance.hpp")
@@ -180,6 +185,25 @@ public:
     odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>("/odom", 10);
     bat_pub_ = this->create_publisher<sensor_msgs::msg::BatteryState>("/battery", 10);
     land_detected_pub_ = this->create_publisher<std_msgs::msg::Bool>("/land_detected", 10);
+#ifdef HAVE_PX4_DISTANCE_SENSOR
+    px4_range_sub_ = this->create_subscription<px4_msgs::msg::DistanceSensor>(
+      "/fmu/out/distance_sensor", px4_qos,
+      [this](const px4_msgs::msg::DistanceSensor & msg) {
+        if (!std::isfinite(msg.current_distance) || msg.current_distance <= 0.05f) {
+          return;
+        }
+        sensor_msgs::msg::Range rng;
+        rng.header.stamp = this->now();
+        rng.header.frame_id = "base_link";
+        rng.radiation_type = sensor_msgs::msg::Range::INFRARED;
+        rng.field_of_view = msg.h_fov;
+        rng.min_range = msg.min_distance;
+        rng.max_range = msg.max_distance;
+        rng.range = msg.current_distance;
+        range_pub_->publish(rng);
+      });
+    range_pub_ = this->create_publisher<sensor_msgs::msg::Range>("/rangefinder", 10);
+#endif
 
     offboard_mode_pub_ = this->create_publisher<px4_msgs::msg::OffboardControlMode>(
       "/fmu/in/offboard_control_mode", 10);
@@ -299,6 +323,10 @@ private:
 #ifdef HAVE_PX4_OBSTACLE_DISTANCE
   rclcpp::Subscription<drone_interfaces::msg::MonoScan>::SharedPtr mono_scan_sub_;
   rclcpp::Publisher<px4_msgs::msg::ObstacleDistance>::SharedPtr px4_obs_pub_;
+#endif
+#ifdef HAVE_PX4_DISTANCE_SENSOR
+  rclcpp::Subscription<px4_msgs::msg::DistanceSensor>::SharedPtr px4_range_sub_;
+  rclcpp::Publisher<sensor_msgs::msg::Range>::SharedPtr range_pub_;
 #endif
 
   rclcpp::TimerBase::SharedPtr timer_;

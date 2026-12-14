@@ -6,10 +6,12 @@ SER_TEL2_BAUD 921600
 
 # Enable external visual odometry / downward optical-flow velocity aid when GPS denied
 # Combine Barometer height (or optional downward rangefinder EKF2_RNG_A_HMAX) + Vision Velocity in EKF2
+# Note: uXRCE-DDS client automatically applies FCU-companion timesync offset to timestamps derived from node clock.
 EKF2_HGT_REF 1
 EKF2_OF_CTRL 0
 EKF2_EV_CTRL 7
 EKF2_EV_DELAY 30.0
+EKF2_RNG_A_HMAX 5.0
 
 # Companion ObstacleDistance Collision Prevention (m)
 CP_DIST 1.2

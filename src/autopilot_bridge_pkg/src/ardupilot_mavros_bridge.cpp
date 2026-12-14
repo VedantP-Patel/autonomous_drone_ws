@@ -12,6 +12,7 @@
 #include "sensor_msgs/msg/battery_state.hpp"
 #include "sensor_msgs/msg/imu.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
+#include "sensor_msgs/msg/range.hpp"
 #include "std_msgs/msg/bool.hpp"
 #include "drone_interfaces/msg/mission_state.hpp"
 #include "drone_interfaces/msg/mono_scan.hpp"
@@ -136,10 +137,17 @@ public:
         land_detected_pub_->publish(landed);
       });
 
+    mav_range_sub_ = this->create_subscription<sensor_msgs::msg::Range>(
+      "/mavros/distance_sensor/rangefinder_pub", sensor_qos,
+      [this](const sensor_msgs::msg::Range & msg) {
+        range_pub_->publish(msg);
+      });
+
     odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>("/odom", 10);
     imu_pub_ = this->create_publisher<sensor_msgs::msg::Imu>("/imu/data", 10);
     bat_pub_ = this->create_publisher<sensor_msgs::msg::BatteryState>("/battery", 10);
     land_detected_pub_ = this->create_publisher<std_msgs::msg::Bool>("/land_detected", 10);
+    range_pub_ = this->create_publisher<sensor_msgs::msg::Range>("/rangefinder", 10);
 
     mav_vel_pub_ = this->create_publisher<geometry_msgs::msg::TwistStamped>(
       "/mavros/setpoint_velocity/cmd_vel", 10);
@@ -238,11 +246,13 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::BatteryState>::SharedPtr mav_bat_sub_;
   rclcpp::Subscription<mavros_msgs::msg::State>::SharedPtr mav_state_sub_;
   rclcpp::Subscription<mavros_msgs::msg::ExtendedState>::SharedPtr mav_ext_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::Range>::SharedPtr mav_range_sub_;
 
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_;
   rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr imu_pub_;
   rclcpp::Publisher<sensor_msgs::msg::BatteryState>::SharedPtr bat_pub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr land_detected_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::Range>::SharedPtr range_pub_;
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr mav_vel_pub_;
   rclcpp::Publisher<mavros_msgs::msg::LandingTarget>::SharedPtr mav_landing_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr mav_vision_pose_pub_;
