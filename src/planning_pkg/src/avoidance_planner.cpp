@@ -9,7 +9,8 @@
 class AvoidancePlanner : public rclcpp::Node {
 public:
   AvoidancePlanner() : Node("avoidance_planner") {
-    this->declare_parameter("lateral_step", 2.0);
+    this->declare_parameter("forward_step", 2.5);
+    this->declare_parameter("lateral_step", 2.5);
     this->declare_parameter("vertical_step", 1.5);
 
     behavior_sub_ = this->create_subscription<std_msgs::msg::String>(
@@ -23,18 +24,23 @@ public:
 
 private:
   void behavior_callback(const std_msgs::msg::String & msg) {
+    const double forward = this->get_parameter("forward_step").as_double();
     const double lateral = this->get_parameter("lateral_step").as_double();
     const double vertical = this->get_parameter("vertical_step").as_double();
 
     geometry_msgs::msg::Point offset;
 
     if (msg.data == "AVOID_LEFT") {
+      offset.x = forward;
       offset.y = lateral;
     } else if (msg.data == "AVOID_RIGHT") {
+      offset.x = forward;
       offset.y = -lateral;
     } else if (msg.data == "CLIMB") {
+      offset.x = forward;
       offset.z = vertical;
     } else if (msg.data == "DESCEND") {
+      offset.x = forward;
       offset.z = -vertical;
     }
 

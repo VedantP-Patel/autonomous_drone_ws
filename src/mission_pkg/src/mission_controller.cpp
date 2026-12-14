@@ -323,13 +323,14 @@ private:
         state_ != MissionState::LAND &&
         state_ != MissionState::RETURN_HOME &&
         state_ != MissionState::AVOID_OBSTACLE &&
-        (this->now() - last_avoid_time_).seconds() > 3.0)
+        (this->now() - last_avoid_time_).seconds() > 4.0)
     {
       resume_state_ = state_;
-      const double ox = avoidance_offset_.x;
+      // Smooth diagonal reroute: forward + lateral offset around obstacle
+      const double ox = (avoidance_offset_.x != 0.0) ? avoidance_offset_.x : 2.5;
       const double oy = (avoidance_offset_.y != 0.0 || avoidance_offset_.z != 0.0)
         ? avoidance_offset_.y
-        : 2.0;  // Default lateral sidestep if no planner offset received yet
+        : 2.5;
       const double oz = avoidance_offset_.z;
       const double cos_y = std::cos(current_yaw_);
       const double sin_y = std::sin(current_yaw_);
