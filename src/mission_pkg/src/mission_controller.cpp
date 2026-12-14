@@ -419,13 +419,13 @@ private:
     const bool flow_fresh = has_flow_ && (this->now() - last_flow_time_).seconds() < 0.8;
     const bool flow_urgent = flow_fresh && latest_flow_.obstacle_looming && latest_flow_.center_ttc < 0.90f;
 
-    // Detect physical stall while trying to translate (do not trigger while deliberately pivoting onto heading)
+    // Timeout-differentiated stall guard: never disable stall detection during pinned yawing
     bool stalled = false;
-    if ((state_ == MissionState::FLY_TO_WAYPOINT ||
-         state_ == MissionState::RETURN_HOME ||
-         state_ == MissionState::AVOID_OBSTACLE) &&
-        std::abs(prev_cmd_wz_) <= 0.45)
+    if (state_ == MissionState::FLY_TO_WAYPOINT ||
+        state_ == MissionState::RETURN_HOME ||
+        state_ == MissionState::AVOID_OBSTACLE)
     {
+      const double stall_limit = (std::abs(prev_cmd_wz_) > 0.45) ? 3.2 : 1.4;
       if (!has_progress_anchor_) {
         progress_x_ = current_x_;
         progress_y_ = current_y_;
@@ -435,7 +435,7 @@ private:
         progress_x_ = current_x_;
         progress_y_ = current_y_;
         last_progress_time_ = this->now();
-      } else if ((this->now() - last_progress_time_).seconds() > 1.5) {
+      } else if ((this->now() - last_progress_time_).seconds() > stall_limit) {
         stalled = true;
       }
     } else {
@@ -454,10 +454,12 @@ private:
         avoid_cooldown_ok)
     {
       resume_state_ = state_;
-      double ox = stalled ? -0.7 : avoidance_offset_.x;
+      avoid_from_stall_ = stalled;
+      avoid_steer_sign_ = (flow_fresh && latest_flow_.steer_bias >= 0.0f) ? 1.0 : -1.0;
+      double ox = stalled ? -0.9 : avoidance_offset_.x;
       double oy = avoidance_offset_.y;
       if (oy == 0.0 && avoidance_offset_.z == 0.0) {
-        oy = (flow_fresh && latest_flow_.steer_bias >= 0.0f) ? 1.2 : -1.2;
+        oy = 1.2 * avoid_steer_sign_;
       }
       const double h_step = std::hypot(ox, oy);
       if (h_step > 1.5) {
@@ -531,7 +533,8 @@ private:
           "Avoiding obstacle toward (%.1f, %.1f, %.1f)...",
           avoid_target_.x, avoid_target_.y, avoid_target_.z);
 
-        const bool avoid_timed_out = (this->now() - avoid_enter_time_).seconds() > 2.0;
+        const double avoid_elapsed = (this->now() - avoid_enter_time_).seconds();
+        const bool avoid_timed_out = avoid_elapsed > 2.2;
         if (!just_entered_avoid && (stalled || avoid_timed_out)) {
           RCLCPP_WARN(
             this->get_logger(),
@@ -540,20 +543,29 @@ private:
           last_avoid_time_ = this->now();
           has_avoided_ = true;
           has_avoid_target_ = false;
+          avoid_from_stall_ = false;
           has_progress_anchor_ = false;
           set_state(resume_state_);
+        } else if (avoid_from_stall_ && avoid_elapsed < 0.95) {
+          // Direct body-frame reverse + lateral peel + slight climb to pull cleanly off pinned wall corners
+          cmd.twist.linear.x = -0.85;
+          cmd.twist.linear.y = 0.40 * avoid_steer_sign_;
+          cmd.twist.linear.z = (current_z_ < 3.2) ? 0.25 : 0.0;
+          cmd.twist.angular.z = 0.45 * avoid_steer_sign_;
         } else if (has_avoid_target_) {
           if (fly_toward(avoid_target_, avoid_target_, params_.waypoint_tolerance, cmd)) {
             RCLCPP_INFO(this->get_logger(), "Reached avoidance waypoint! Resuming mission.");
             last_avoid_time_ = this->now();
             has_avoided_ = true;
             has_avoid_target_ = false;
+            avoid_from_stall_ = false;
             has_progress_anchor_ = false;
             set_state(resume_state_);
           }
         } else if (!obstacle_detected_ && !collision_warning_ && !flow_urgent) {
           last_avoid_time_ = this->now();
           has_avoided_ = true;
+          avoid_from_stall_ = false;
           has_progress_anchor_ = false;
           set_state(resume_state_);
         }
@@ -663,6 +675,7 @@ private:
   double current_x_ = 0.0, current_y_ = 0.0, current_z_ = 0.0, current_yaw_ = 0.0;
   double progress_x_ = 0.0, progress_y_ = 0.0;
   double prev_cmd_vx_ = 0.0, prev_cmd_vy_ = 0.0, prev_cmd_vz_ = 0.0, prev_cmd_wz_ = 0.0;
+  double avoid_steer_sign_ = 1.0;
   FailsafeLevel failsafe_level_ = FailsafeLevel::NONE;
 
   bool failsafe_land_ = false;
@@ -671,6 +684,7 @@ private:
   bool obstacle_detected_ = false;
   bool collision_warning_ = false;
   bool has_avoid_target_ = false;
+  bool avoid_from_stall_ = false;
   bool has_avoided_ = false;
   bool has_path_ = false;
   bool has_flow_ = false;

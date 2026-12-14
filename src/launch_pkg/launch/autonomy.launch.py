@@ -12,6 +12,7 @@ def generate_launch_description():
     downward_image_topic = LaunchConfiguration('downward_image_topic')
     model_path = LaunchConfiguration('model_path')
     depth_model_path = LaunchConfiguration('depth_model_path')
+    gazebo_color_mode = LaunchConfiguration('gazebo_color_mode')
 
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='false'),
@@ -20,6 +21,7 @@ def generate_launch_description():
         DeclareLaunchArgument('downward_image_topic', default_value='/camera/downward/image_raw'),
         DeclareLaunchArgument('model_path', default_value=''),
         DeclareLaunchArgument('depth_model_path', default_value=''),
+        DeclareLaunchArgument('gazebo_color_mode', default_value='false'),
 
         # REP-103 / REP-105 static sensor transforms relative to base_link
         Node(
@@ -99,6 +101,7 @@ def generate_launch_description():
                 'image_topic': front_image_topic,
                 'model_path': model_path,
                 'depth_model_path': depth_model_path,
+                'gazebo_color_mode': gazebo_color_mode,
             }],
         ),
         Node(

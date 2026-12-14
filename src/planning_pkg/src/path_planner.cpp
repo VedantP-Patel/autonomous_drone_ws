@@ -22,8 +22,8 @@ class PathPlanner : public rclcpp::Node {
 public:
   PathPlanner() : Node("path_planner") {
     this->declare_parameter("lethal_cost_threshold", 95);
-    this->declare_parameter("los_cost_threshold", 88);
-    this->declare_parameter("replan_cost_threshold", 68);
+    this->declare_parameter("los_cost_threshold", 76);
+    this->declare_parameter("replan_cost_threshold", 60);
     this->declare_parameter("lookahead_distance", 1.45);
     this->declare_parameter("replan_improvement_ratio", 0.88);
     this->declare_parameter("esdf_weight", 0.12);
@@ -287,7 +287,7 @@ private:
 
         const int8_t c = cell_cost(g, nx, ny);
         const bool escaping_start =
-          started_in_lethal && (cur_c >= lethal) && (std::hypot(nx - sx, ny - sy) <= 6.0);
+          started_in_lethal && (cur_c >= lethal) && (std::hypot(nx - sx, ny - sy) <= 7.5);
         if (c >= lethal && !escaping_start) {
           continue;
         }

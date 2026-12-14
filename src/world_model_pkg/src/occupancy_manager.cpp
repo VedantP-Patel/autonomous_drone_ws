@@ -9,6 +9,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
 #include "nav_msgs/msg/odometry.hpp"
+#include "visualization_msgs/msg/marker.hpp"
 #include "drone_interfaces/msg/mono_scan.hpp"
 #include "drone_interfaces/msg/world_objects.hpp"
 
@@ -20,8 +21,8 @@ public:
     this->declare_parameter("grid_size", 120);
     this->declare_parameter("resolution", 0.25);
     this->declare_parameter("world_fixed", true);
-    this->declare_parameter("robot_radius", 0.45);
-    this->declare_parameter("inflation_radius", 1.35);
+    this->declare_parameter("robot_radius", 0.70);
+    this->declare_parameter("inflation_radius", 1.65);
     this->declare_parameter("high_threat_threshold", 0.5);
     this->declare_parameter("log_odds_hit", 0.85);
     this->declare_parameter("log_odds_miss", 0.35);
@@ -54,6 +55,7 @@ public:
       });
 
     grid_pub_ = this->create_publisher<nav_msgs::msg::OccupancyGrid>("/occupancy_grid", 10);
+    marker_pub_ = this->create_publisher<visualization_msgs::msg::Marker>("/occupancy_markers", 10);
     timer_ = this->create_timer(150ms, std::bind(&OccupancyManager::publish_grid, this));
 
     RCLCPP_INFO(this->get_logger(), "OccupancyManager started (Log-Odds Bresenham raycast + ESDF costmap)");
@@ -253,6 +255,17 @@ private:
     occ.info.origin.orientation.w = 1.0;
     occ.data.resize(static_cast<size_t>(size * size));
 
+    visualization_msgs::msg::Marker mk;
+    mk.header = occ.header;
+    mk.ns = "occupancy_esdf";
+    mk.id = 0;
+    mk.type = visualization_msgs::msg::Marker::CUBE_LIST;
+    mk.action = visualization_msgs::msg::Marker::ADD;
+    mk.scale.x = res * 0.90;
+    mk.scale.y = res * 0.90;
+    mk.scale.z = 0.25;
+    mk.pose.orientation.w = 1.0;
+
     const double infl_span = std::max(0.05, infl_r - robot_r);
     for (int y = 0; y < size; ++y) {
       const float * drow = dist_px.ptr<float>(y);
@@ -266,16 +279,33 @@ private:
           cost = static_cast<int8_t>(std::clamp(15.0 + 78.0 * std::pow(ratio, 1.35), 15.0, 93.0));
         }
         occ.data[static_cast<size_t>(y * size + x)] = cost;
+
+        if (cost >= 35) {
+          geometry_msgs::msg::Point pt;
+          pt.x = origin_x + (x + 0.5) * res;
+          pt.y = origin_y + (y + 0.5) * res;
+          pt.z = (cost >= 95) ? 0.22 : 0.08;
+          std_msgs::msg::ColorRGBA col;
+          if (cost >= 95) {
+            col.r = 0.95f; col.g = 0.15f; col.b = 0.15f; col.a = 0.85f;
+          } else {
+            col.r = 1.0f; col.g = 0.65f; col.b = 0.10f; col.a = 0.35f;
+          }
+          mk.points.push_back(pt);
+          mk.colors.push_back(col);
+        }
       }
     }
 
     grid_pub_->publish(occ);
+    marker_pub_->publish(mk);
   }
 
   rclcpp::Subscription<drone_interfaces::msg::MonoScan>::SharedPtr scan_sub_;
   rclcpp::Subscription<drone_interfaces::msg::WorldObjects>::SharedPtr world_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr grid_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr marker_pub_;
   rclcpp::TimerBase::SharedPtr timer_;
 
   drone_interfaces::msg::WorldObjects::SharedPtr latest_world_;

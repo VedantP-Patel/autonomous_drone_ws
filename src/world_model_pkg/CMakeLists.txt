@@ -9,6 +9,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(OpenCV REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
 find_package(drone_interfaces REQUIRED)
 
 add_executable(world_model_node src/world_model_node.cpp)
@@ -23,6 +24,7 @@ target_link_libraries(occupancy_manager PUBLIC
   rclcpp::rclcpp
   ${OpenCV_LIBRARIES}
   ${nav_msgs_TARGETS}
+  ${visualization_msgs_TARGETS}
   ${drone_interfaces_TARGETS}
 )
 

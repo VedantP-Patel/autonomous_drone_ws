@@ -2,7 +2,7 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
@@ -33,6 +33,16 @@ def generate_launch_description():
 
     gz_args = LaunchConfiguration('gz_args')
     use_rviz = LaunchConfiguration('use_rviz')
+
+    rviz_node = Node(
+        package='rviz2',
+        executable='rviz2',
+        arguments=['-d', rviz_config],
+        additional_env={'QT_QPA_PLATFORM': 'xcb'},
+        parameters=[{'use_sim_time': True}],
+        condition=IfCondition(use_rviz),
+        output='screen'
+    )
 
     return LaunchDescription([
         DeclareLaunchArgument(
@@ -81,17 +91,14 @@ def generate_launch_description():
             launch_arguments={
                 'use_sim_time': 'true',
                 'use_stub_camera': 'false',
+                'gazebo_color_mode': 'true',
                 'front_image_topic': '/camera/front/image_raw',
                 'downward_image_topic': '/camera/downward/image_raw',
             }.items()
         ),
-        Node(
-            package='rviz2',
-            executable='rviz2',
-            arguments=['-d', rviz_config],
-            additional_env={'QT_QPA_PLATFORM': 'xcb'},
-            parameters=[{'use_sim_time': True}],
-            condition=IfCondition(use_rviz),
-            output='screen'
+        # Delay RViz2 launch by 3.5s so Gazebo finishes mapping its window first and RViz pops cleanly on top
+        TimerAction(
+            period=3.5,
+            actions=[rviz_node],
         ),
     ])

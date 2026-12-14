@@ -61,6 +61,7 @@ def generate_launch_description():
             launch_arguments={
                 'use_sim_time': 'false',
                 'use_stub_camera': 'false',
+                'gazebo_color_mode': 'false',
             }.items(),
         ),
     ])

@@ -1,101 +1,88 @@
 # autonomous_drone_ws
 
-ROS 2 C++ (`rclcpp`) workspace for an autonomous drone stack spanning mission control & safety (V1), vision & obstacle avoidance (V2), and multi-frame object tracking & collision prediction (V3).
+ROS 2 C++ (`rclcpp`) autonomous drone stack featuring dual-monocular RGB perception (zero LiDAR, zero depth sensor), 24-ray optical-flow + ground-plane pseudo-LiDAR, Log-Odds Bayesian raycasting + Euclidean Signed Distance Field (ESDF), ESDF-weighted A\* + Uniform Cubic B-Spline trajectory smoothing, dual **PX4 (`uXRCE-DDS`)** / **ArduPilot (`MAVROS`)** hardware bridges for **Holybro Pixhawk 6C Mini + Raspberry Pi 4B (8 GB)**, and **ESP32 (`micro-ROS`)** peripheral firmware.
 
 ## Workspace Structure
 
 ```text
 autonomous_drone_ws/
-├── README.md                 # Workspace overview, build & run guide
-├── build/                    # colcon build artifacts (generated)
-├── install/                  # colcon install space & setup scripts (generated)
-├── log/                      # colcon build/test logs (generated)
+├── README.md                  # Workspace overview, V7 architecture, build & run guide
+├── TEACHING_GUIDE.md          # Complete 5-stage study guide, math & ROS 2 plumbing
+├── AI_TUTOR_PROMPT.md         # Line-by-line AI mentor prompt updated for V7
+├── run_full_sim_test.py       # 19-check end-to-end simulation & HAL verification suite
+├── firmware/
+│   └── esp32_microros/        # ESP32 LED, buzzer watchdog & PWM servo node
 └── src/
-    ├── drone_interfaces/     # Custom ROS 2 messages (Detection, Detections, TrackedObject, TrackedObjects)
-    ├── mission_pkg/          # isdc_autonomy: mission controller, safety watchdog, mock_drone, Gazebo world
-    ├── vision_pkg/           # V2 perception: camera_node, detector_node, obstacle_manager, vision.launch.py
-    ├── tracking_pkg/         # V3 tracking: tracker_node, collision_predictor
-    ├── navigation_pkg/       # V4 distance & threat: distance_fusion_node
-    ├── planning_pkg/         # V5 planning: behavior_manager, avoidance_planner, path_planner
-    ├── world_model_pkg/      # Persistent object memory (world_model_node)
-    ├── launch_pkg/           # Top-level launch files (autonomy.launch.py, simulation.launch.py)
-    └── system_tests/         # End-to-end scenario test nodes
+    ├── drone_interfaces/      # Custom ROS 2 messages (Detection, TrackedObject, FlowStatus, MonoScan, WorldObject, MissionState)
+    ├── mission_pkg/           # isdc_autonomy: mission controller, yaw gate, stall unstick, mock_drone, mars_arena.sdf + Part2.STL
+    ├── vision_pkg/            # Perception: front_flow_node (3-axis FOE + 24-ray), downward_vision_node (flow + ArUco), detector_node, obstacle_manager
+    ├── tracking_pkg/          # Kalman Filter + Hungarian tracker_node, 2D+CPA collision_predictor
+    ├── navigation_pkg/        # distance_fusion_node, state_estimator, local_map_builder, path_executor
+    ├── planning_pkg/          # ESDF-weighted A* + B-spline path_planner, costmap-validated behavior_manager & avoidance_planner
+    ├── world_model_pkg/       # Persistent world_model_node + Log-Odds raycast / OpenCV ESDF / RViz Marker occupancy_manager
+    ├── autopilot_bridge_pkg/  # Hardware HAL: px4_offboard_bridge (uXRCE-DDS) & ardupilot_mavros_bridge (MAVROS)
+    ├── launch_pkg/            # Launch files (gazebo.launch.py, autonomy.launch.py, px4_autonomy.launch.py, ardupilot_autonomy.launch.py, simulation.launch.py) + drone_map.rviz
+    └── system_tests/          # Integration scenario test executables
 ```
 
 ## Packages
 
 | Package | Description | Executables | Documentation |
 | :--- | :--- | :--- | :--- |
-| **`drone_interfaces`** | Custom `.msg` definitions for detections and tracked objects. | — | [src/drone_interfaces/README.md](src/drone_interfaces/README.md) |
-| **`isdc_autonomy`** (`mission_pkg`) | Mission state machine (`TAKEOFF`, `FLY_TO_WAYPOINT`, `HOVER`, `AVOID_OBSTACLE`, `RETURN_HOME`, `LAND`), battery & odometry watchdogs, `mock_drone`, and `mars_arena.sdf`. | `mission_controller`, `mock_drone` | [src/mission_pkg/README.md](src/mission_pkg/README.md) |
-| **`vision_pkg`** | V2 perception pipeline: 30 FPS camera publisher (`640x480`), 5 FPS detector node, and `obstacle_manager` consuming `/tracked_objects` to publish `/obstacle_detected`. | `camera_node`, `detector_node`, `obstacle_manager` | [src/vision_pkg/README.md](src/vision_pkg/README.md) |
-| **`tracking_pkg`** | V3 object tracker (`tracker_node`) assigning persistent `track_id`s on `/tracked_objects`, and `collision_predictor` publishing `/collision_warning`. | `tracker_node`, `collision_predictor` | [src/tracking_pkg/README.md](src/tracking_pkg/README.md) |
-| **`navigation_pkg`** | V4 distance estimator & threat scorer (`distance_fusion_node`) enriching `/tracked_objects` into `/tracked_objects_enriched`. | `distance_fusion_node` | [src/navigation_pkg/README.md](src/navigation_pkg/README.md) |
-| **`planning_pkg`** | V5 decision & planning (`behavior_manager`, `avoidance_planner`, `path_planner`) generating behavior decisions and temporary safe waypoints. | `behavior_manager`, `avoidance_planner`, `path_planner` | [src/planning_pkg/README.md](src/planning_pkg/README.md) |
-| **`world_model_pkg`** | Persistent object memory (`world_model_node`) maintaining `/world_objects` with TTL expiration. | `world_model_node` | [src/world_model_pkg/README.md](src/world_model_pkg/README.md) |
-| **`launch_pkg`** | Top-level launch package (`autonomy.launch.py`, `simulation.launch.py`) starting the full V1–V5 stack. | — | [src/launch_pkg/README.md](src/launch_pkg/README.md) |
-| **`system_tests`** | Integration test nodes for mission, obstacle, battery, and odometry failsafe scenarios. | `mission_test`, `obstacle_test`, `battery_test`, `failsafe_test` | [src/system_tests/README.md](src/system_tests/README.md) |
+| **`drone_interfaces`** | Custom `.msg` definitions (`Detection`, `TrackedObject`, `FlowStatus`, `MonoScan`, `WorldObject`, `MissionState`). | — | [src/drone_interfaces/README.md](src/drone_interfaces/README.md) |
+| **`isdc_autonomy`** (`mission_pkg`) | Mission FSM (`TAKEOFF`, `FLY_TO_WAYPOINT`, `HOVER`, `AVOID_OBSTACLE`, `RETURN_HOME`, `LAND`), Look-Where-You-Fly yaw gate, S-curve slew limiting, direct stall unstick pulse, battery/odom watchdogs, `mars_arena.sdf` + `Part2.STL`. | `mission_controller`, `mock_drone`, `twist_relay`, `moving_obstacle` | [src/mission_pkg/README.md](src/mission_pkg/README.md) |
+| **`vision_pkg`** | Dual-monocular vision: `320x240` 3-axis derotated + dynamic FOE PyrLK optical flow (`/flow_status`, `/flow_mono_scan`), downward flow + `ArUco ID=0` landing (`/visual_odom`, `/landing_target`), `YOLO11n`/optional depth ONNX/`gazebo_color_mode` detector (`/detections`, 24-ray `/mono_scan`), `obstacle_manager`. | `camera_node`, `front_flow_node`, `downward_vision_node`, `detector_node`, `obstacle_manager` | [src/vision_pkg/README.md](src/vision_pkg/README.md) |
+| **`tracking_pkg`** | 2D Constant-Velocity Kalman Filter + Hungarian tracker (`tracker_node`) and 2D expansion + 3D CPA `collision_predictor`. | `tracker_node`, `collision_predictor` | [src/tracking_pkg/README.md](src/tracking_pkg/README.md) |
+| **`navigation_pkg`** | Metric range & threat estimator (`distance_fusion_node`), `/local_pose` fusion (`state_estimator`), `40x40` `/local_map` (`local_map_builder`), and `path_executor`. | `distance_fusion_node`, `state_estimator`, `local_map_builder`, `path_executor` | [src/navigation_pkg/README.md](src/navigation_pkg/README.md) |
+| **`world_model_pkg`** | Persistent static wall memory (`world_model_node`) + world-fixed `120x120 @ 0.25m` Log-Odds Bresenham raycaster, `cv::distanceTransform` ESDF costmap (`/occupancy_grid`), and shader-free RViz `/occupancy_markers`. | `world_model_node`, `occupancy_manager` | [src/world_model_pkg/README.md](src/world_model_pkg/README.md) |
+| **`planning_pkg`** | `10 Hz` ESDF-weighted A\* with inflated-start escape + Uniform Cubic B-Spline smoother (`path_planner`), plus costmap-validated `behavior_manager` & `avoidance_planner`. | `path_planner`, `behavior_manager`, `avoidance_planner` | [src/planning_pkg/README.md](src/planning_pkg/README.md) |
+| **`autopilot_bridge_pkg`** | Dual Pixhawk 6C Mini hardware adapters: PX4 `uXRCE-DDS` (`px4_offboard_bridge`) and ArduPilot `MAVROS` (`ardupilot_mavros_bridge`). | `px4_offboard_bridge`, `ardupilot_mavros_bridge` | `src/autopilot_bridge_pkg/` |
+| **`launch_pkg`** | Top-level Gazebo Sim, PX4 hardware, ArduPilot hardware, and mock simulation launches + `drone_map.rviz`. | — | [src/launch_pkg/README.md](src/launch_pkg/README.md) |
+| **`system_tests`** | Standalone mission, obstacle, battery, and failsafe integration test nodes. | `mission_test`, `obstacle_test`, `battery_test`, `failsafe_test` | [src/system_tests/README.md](src/system_tests/README.md) |
 
-## Architecture Overview
+## Architecture Overview (V7)
 
 ```text
-Camera ──> camera_node ──(/camera/image_raw, 30 Hz)──> detector_node (5 Hz)
-                                                               │
-                                                          (/detections)
-                                                               ▼
-                                                         tracker_node
-                                                               │
-                                                       (/tracked_objects)
-                                                               │
-                        ┌──────────────────────────────────────┴──────────────────────────────────────┐
-                        ▼                                                                             ▼
-                obstacle_manager                                                              collision_predictor
-             (/obstacle_detected)                                                            (/collision_warning)
-                        │                                                                             │
-                        └──────────────────────────────────────┬──────────────────────────────────────┘
-                                                               ▼
-                                                      mission_controller ──(/cmd_vel, 20 Hz)──> mock_drone / Flight Controller
-                        ▲
-          /odom, /battery, /return_home, /mission_abort
+Front RGB (640x480) ─┬─> front_flow_node (3-axis derot + dynamic FOE) ─> /flow_status, /flow_mono_scan
+                     └─> detector_node (YOLO11n / Depth ONNX / gazebo_color_mode) ─┬─> /detections ─> tracker_node ─> distance_fusion_node ─> world_model_node ─┐
+                                                                                     └─> /mono_scan (24-ray pseudo-LiDAR) ─────────────────────────────┼─> occupancy_manager (Log-Odds Raycast + ESDF + /occupancy_markers)
+Downward RGB ───────────> downward_vision_node (MAD flow + ArUco ID=0) ──> /visual_odom, /landing_target                                                       │
+                                                                                                                                                               ▼
+                     mission_controller <─(/planned_path, /safe_waypoint)── path_planner (10 Hz ESDF A* + Cubic B-Spline) <─(/occupancy_grid)────────────────┘
+                             │
+                             ▼ (/cmd_vel FLU, 20 Hz slew-limited)
+            Hal Switch: twist_relay (Gazebo) | px4_offboard_bridge (PX4) | ardupilot_mavros_bridge (ArduPilot)
 ```
 
-## Build
+## Simulation vs. Real Hardware Notes
 
-1. **Source ROS 2** (e.g., `/opt/ros/lyrical/setup.bash`):
-   ```bash
-   source /opt/ros/<distro>/setup.bash
-   ```
+- **`gazebo_color_mode:=true` (`gazebo.launch.py`)**: Enables HSV segmentation for Gazebo's colored pillars, yellow person actor, and shaded/sunlit `Part2.STL` walls alongside `/flow_mono_scan`.
+- **`gazebo_color_mode:=false` (`px4_autonomy.launch.py`, `ardupilot_autonomy.launch.py`)**: Disables Gazebo HSV heuristics on real hardware so the drone relies strictly on `YOLO11n ONNX` (`model_path`), optional calibrated `MiDaS` / `Depth-Anything ONNX` (`depth_model_path`), and `3-axis`/dynamic-FOE `/flow_mono_scan`. *(Note: featureless white walls and clear glass remain blind spots for pure monocular vision without a depth sensor or rangefinder, and real cameras should supply undistorted intrinsics matching `hfov_rad`.)*
 
-2. **Build all packages:**
-   ```bash
-   cd ~/autonomous_drone_ws
-   colcon build
-   ```
+## Build & Run
 
-3. **Source the workspace overlay:**
-   ```bash
-   source ~/autonomous_drone_ws/install/setup.bash
-   ```
-
-## Quick Start
-
-### Launch Full Simulation (Mock Drone)
 ```bash
-ros2 launch launch_pkg simulation.launch.py
+source /opt/ros/lyrical/setup.bash
+cd ~/autonomous_drone_ws
+colcon build
+source ~/autonomous_drone_ws/install/setup.bash
 ```
 
-### Launch Gazebo Sim (`mars_arena.sdf` + `ros_gz_bridge` + Autonomy)
+### Gazebo Sim + RViz2 (3.5s delayed side-by-side layout using `/occupancy_markers`)
 ```bash
 ros2 launch launch_pkg gazebo.launch.py
 ```
 
-### Launch Vision Pipeline
+### Real Hardware (Raspberry Pi 4B + Pixhawk 6C Mini)
 ```bash
-ros2 launch vision_pkg vision.launch.py
+# PX4 (uXRCE-DDS):
+ros2 launch launch_pkg px4_autonomy.launch.py model_path:=/path/to/yolo11n.onnx depth_model_path:=/path/to/depth.onnx
+
+# ArduPilot (MAVROS):
+ros2 launch launch_pkg ardupilot_autonomy.launch.py model_path:=/path/to/yolo11n.onnx
 ```
 
-### Run Object Tracker & Collision Predictor
+### Automated Verification Suite (19 Checks)
 ```bash
-ros2 run tracking_pkg tracker_node
-ros2 run tracking_pkg collision_predictor
+python3 ~/autonomous_drone_ws/run_full_sim_test.py
 ```

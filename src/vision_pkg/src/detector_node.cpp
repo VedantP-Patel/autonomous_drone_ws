@@ -34,6 +34,7 @@ public:
     this->declare_parameter("min_contour_area", 500.0);
     this->declare_parameter("min_box_width", 12);
     this->declare_parameter("min_box_height", 24);
+    this->declare_parameter("gazebo_color_mode", true);
     this->declare_parameter("detect_walls", true);
     this->declare_parameter("hfov_rad", 1.047);
     this->declare_parameter("num_scan_rays", 24);
@@ -100,12 +101,14 @@ public:
     pub_ = this->create_publisher<drone_interfaces::msg::Detections>("/detections", 10);
     scan_pub_ = this->create_publisher<drone_interfaces::msg::MonoScan>("/mono_scan", 10);
 
+    const bool gz_mode = this->get_parameter("gazebo_color_mode").as_bool();
     RCLCPP_INFO(
       this->get_logger(),
-      "DetectorNode started on %s (%s + 24-ray /mono_scan%s)",
+      "DetectorNode started on %s (%s + 24-ray /mono_scan%s%s)",
       topic.c_str(),
-      has_dnn_ ? "ONNX-DNN 320x320" : "OpenCV Multi-Cue",
-      has_depth_dnn_ ? " + Depth-ONNX" : "");
+      has_dnn_ ? "ONNX-DNN 320x320" : (gz_mode ? "Gazebo Multi-Cue" : "Real-World Flow/ONNX Only"),
+      has_depth_dnn_ ? " + Depth-ONNX" : "",
+      (!gz_mode && !has_dnn_ && !has_depth_dnn_) ? " [WARN: no ONNX loaded, relying on /flow_mono_scan]" : "");
   }
 
 private:
@@ -157,9 +160,15 @@ private:
     const builtin_interfaces::msg::Time & stamp,
     drone_interfaces::msg::Detections & out)
   {
-    // Segment neutral-grey shaded CAD/concrete walls (strictly excluding light sky V>=190 and sunlit floor V>=152)
-    cv::Mat mask;
-    cv::inRange(hsv, cv::Scalar(0, 0, 28), cv::Scalar(180, 72, 148), mask);
+    // Segment shaded & sunlit Part2.STL walls (S>=6 rejects S=0 sky V=218; notch flat sunlit floor V=156..172 below horizon)
+    cv::Mat mask, floor_notch;
+    cv::inRange(hsv, cv::Scalar(0, 6, 28), cv::Scalar(180, 78, 204), mask);
+    if (horizon_y + 10 < mask.rows) {
+      cv::Mat lower = hsv(cv::Rect(0, horizon_y + 10, hsv.cols, hsv.rows - (horizon_y + 10)));
+      cv::inRange(lower, cv::Scalar(0, 0, 156), cv::Scalar(180, 35, 172), floor_notch);
+      cv::Mat mask_lower = mask(cv::Rect(0, horizon_y + 10, mask.cols, mask.rows - (horizon_y + 10)));
+      mask_lower.setTo(0, floor_notch);
+    }
     cv::morphologyEx(mask, mask, cv::MORPH_CLOSE, cv::Mat(), cv::Point(-1, -1), 2);
 
     std::vector<std::vector<cv::Point>> contours;
@@ -429,7 +438,7 @@ private:
     drone_interfaces::msg::Detections detections_msg;
     if (has_dnn_) {
       run_yolo_onnx(cv_ptr->image, this->get_parameter("confidence_threshold").as_double(), stamp, detections_msg);
-    } else {
+    } else if (this->get_parameter("gazebo_color_mode").as_bool()) {
       cv::Mat hsv;
       cv::cvtColor(cv_ptr->image, hsv, cv::COLOR_BGR2HSV);
       const double min_area = this->get_parameter("min_contour_area").as_double();

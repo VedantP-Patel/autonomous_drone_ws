@@ -9,20 +9,22 @@ Visualization Manager:
     - Class: rviz_default_plugins/Grid
       Enabled: true
       Name: Grid
+      Plane Cell Count: 30
+      Cell Size: 1.0
       Reference Frame: odom
     - Class: rviz_default_plugins/TF
       Enabled: true
       Name: TF
-    - Class: rviz_default_plugins/Map
+    - Class: rviz_default_plugins/Marker
       Enabled: true
+      Name: OccupancyMarkers
+      Topic:
+        Value: /occupancy_markers
+    - Class: rviz_default_plugins/Map
+      Enabled: false
       Name: OccupancyGrid
       Topic:
         Value: /occupancy_grid
-    - Class: rviz_default_plugins/Map
-      Enabled: false
-      Name: LocalMap
-      Topic:
-        Value: /local_map
     - Class: rviz_default_plugins/Path
       Enabled: true
       Name: PlannedPath
@@ -44,6 +46,11 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 24.0
+      Distance: 26.0
       Name: Current View
       Target Frame: odom
+Window Geometry:
+  Height: 760
+  Width: 720
+  X: 760
+  Y: 40

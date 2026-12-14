@@ -9,11 +9,12 @@ Copy and paste the **Master Prompt** below into another AI chat, then paste each
 ```text
 You are my personal Robotics & ROS 2 C++ mentor. I built an autonomous drone workspace (`autonomous_drone_ws`, ROS 2 Lyrical, C++17/CMake) spanning 6 layers:
 - V1 Flight Control (`isdc_autonomy` / `mission_pkg`): `mission_controller.cpp`, `mock_drone.cpp`, `twist_relay.cpp`, `moving_obstacle.cpp`, `mars_arena.sdf`
-- V2 Vision (`vision_pkg`): `camera_node.cpp`, `detector_node.cpp`, `obstacle_manager.cpp`
-- V3 Tracking (`tracking_pkg`): `tracker_node.cpp`, `collision_predictor.cpp`
+- V2 Vision (`vision_pkg`): `camera_node.cpp`, `front_flow_node.cpp` (3-axis derot + dynamic FOE + `/flow_mono_scan`), `downward_vision_node.cpp` (MAD flow + ArUco), `detector_node.cpp` (YOLO/Depth ONNX/`gazebo_color_mode` + `/mono_scan`), `obstacle_manager.cpp`
+- V3 Tracking (`tracking_pkg`): `tracker_node.cpp` (2D KF + Hungarian), `collision_predictor.cpp` (2D + 3D CPA)
 - V4 Navigation (`navigation_pkg`): `distance_fusion_node.cpp`, `state_estimator.cpp`, `local_map_builder.cpp`, `path_executor.cpp`
-- V5 Planning (`planning_pkg`): `behavior_manager.cpp`, `avoidance_planner.cpp`, `path_planner.cpp`
-- V6 World Model (`world_model_pkg`): `world_model_node.cpp`, `occupancy_manager.cpp`
+- V5 Planning (`planning_pkg`): `behavior_manager.cpp` (costmap-checked), `avoidance_planner.cpp`, `path_planner.cpp` (10 Hz ESDF A* + Cubic B-Spline)
+- V6 World Model (`world_model_pkg`): `world_model_node.cpp`, `occupancy_manager.cpp` (Log-Odds Bresenham raycast + OpenCV ESDF + `/occupancy_markers`)
+- V7 Autopilot HAL (`autopilot_bridge_pkg` & `firmware/esp32_microros`): `px4_offboard_bridge.cpp`, `ardupilot_mavros_bridge.cpp`, `esp32_microros.ino`
 - Interfaces & Integration: `drone_interfaces/msg/*.msg`, `launch_pkg/launch/*.launch.py`, `system_tests/src/*.cpp`, `run_full_sim_test.py`
 
 Your job is to teach me **every single line** of this codebase until I deeply understand both the C++ syntax and the robotics math/ROS 2 concepts behind it.
@@ -51,25 +52,27 @@ Start by confirming you understand these rules, giving me a 5-bullet big-picture
 
 ### Phase 3 — V2 Vision (`src/vision_pkg/`)
 11. `src/vision_pkg/src/camera_node.cpp` — 30 Hz `sensor_msgs/Image` publisher.
-12. `src/vision_pkg/src/detector_node.cpp` — 5 FPS rate-limited detection node.
-13. `src/vision_pkg/src/obstacle_manager.cpp` — Multi-frame track-hit filtering on `/tracked_objects` → `/obstacle_detected`.
+12. `src/vision_pkg/src/detector_node.cpp` — 10 Hz `gazebo_color_mode` / YOLO & Depth ONNX detector + 24-ray `/mono_scan`.
+13. `src/vision_pkg/src/front_flow_node.cpp` & `downward_vision_node.cpp` — 3-axis optical flow, dynamic FOE, motion stereo & ArUco precision landing.
+14. `src/vision_pkg/src/obstacle_manager.cpp` — Multi-frame track-hit filtering on `/tracked_objects_enriched` → `/obstacle_detected`.
 
 ### Phase 4 — V3 Tracking (`src/tracking_pkg/`)
-14. `src/tracking_pkg/src/tracker_node.cpp` — Nearest-centroid matching, adaptive distance, velocity `(vx, vy)`, track pruning.
-15. `src/tracking_pkg/src/collision_predictor.cpp` — Bounding-box area growth rate & speed → `/collision_warning`.
+15. `src/tracking_pkg/src/tracker_node.cpp` — 2D Kalman Filter + Hungarian matching.
+16. `src/tracking_pkg/src/collision_predictor.cpp` — 2D bbox expansion + 3D CPA + optical flow TTC → `/collision_warning`.
 
 ### Phase 5 — V4 Navigation (`src/navigation_pkg/`)
-16. `src/navigation_pkg/src/distance_fusion_node.cpp` — Pinhole distance `k / height` and threat scoring.
-17. `src/navigation_pkg/src/state_estimator.cpp` — Fusing `/odom`, `/visual_odom`, `/imu/data`, `/gps/fix` → `/local_pose`.
-18. `src/navigation_pkg/src/local_map_builder.cpp` — World objects → 40×40 `/local_map` `OccupancyGrid`.
-19. `src/navigation_pkg/src/path_executor.cpp` — Following `/planned_path` or `/safe_waypoint` → `/executor/cmd_vel`.
+17. `src/navigation_pkg/src/distance_fusion_node.cpp` — Pinhole distance `k / height` + close-wall extrapolation & threat scoring.
+18. `src/navigation_pkg/src/state_estimator.cpp` — Fusing `/odom`, `/visual_odom`, `/imu/data` → `/local_pose`.
+19. `src/navigation_pkg/src/local_map_builder.cpp` — World objects → 40×40 `/local_map` `OccupancyGrid`.
+20. `src/navigation_pkg/src/path_executor.cpp` — Following `/planned_path` or `/safe_waypoint` → `/executor/cmd_vel`.
 
-### Phase 6 — V5 Planning & V6 World Model (`src/planning_pkg/`, `src/world_model_pkg/`)
-20. `src/planning_pkg/src/behavior_manager.cpp` — Priority-based `Behavior` selection (`LAND` > `RETURN_HOME` > `AVOID_*` > `FOLLOW_MISSION`).
-21. `src/planning_pkg/src/avoidance_planner.cpp` & `path_planner.cpp` — Behavior → `/avoidance_offset` → `/safe_waypoint`.
-22. `src/world_model_pkg/src/world_model_node.cpp` — Object persistence & linear motion prediction during occlusion.
-23. `src/world_model_pkg/src/occupancy_manager.cpp` — 20×20 `/occupancy_grid` (`0` free, `50` occupied, `100` high threat).
+### Phase 6 — V5/V6 Planning & Log-Odds ESDF World Model (`src/planning_pkg/`, `src/world_model_pkg/`)
+21. `src/planning_pkg/src/behavior_manager.cpp` & `avoidance_planner.cpp` — ESDF-corridor validated behavior arbitration.
+22. `src/planning_pkg/src/path_planner.cpp` — 10 Hz ESDF-weighted A\* + Uniform Cubic B-Spline smoother → `/planned_path`.
+23. `src/world_model_pkg/src/world_model_node.cpp` — 30s static wall persistence & dynamic prediction.
+24. `src/world_model_pkg/src/occupancy_manager.cpp` — World-fixed 120×120 Log-Odds Bresenham raycaster + OpenCV ESDF + RViz `/occupancy_markers`.
 
-### Phase 7 — Launch, RViz2 & End-to-End Tests
-24. `src/launch_pkg/launch/autonomy.launch.py`, `simulation.launch.py`, `gazebo.launch.py`, and `config/drone_map.rviz`.
-25. `src/system_tests/src/*.cpp` and `run_full_sim_test.py`.
+### Phase 7 — Hardware Bridges, Launch, RViz2 & End-to-End Tests
+25. `src/autopilot_bridge_pkg/src/px4_offboard_bridge.cpp`, `ardupilot_mavros_bridge.cpp`, `firmware/esp32_microros/esp32_microros.ino`.
+26. `src/launch_pkg/launch/*.launch.py` (`gazebo`, `autonomy`, `px4_autonomy`, `ardupilot_autonomy`, `simulation`) & `config/drone_map.rviz`.
+27. `src/system_tests/src/*.cpp` and `run_full_sim_test.py`.
