@@ -5,10 +5,12 @@
 #include <vector>
 
 #include "cv_bridge/cv_bridge.hpp"
+#include "opencv2/calib3d.hpp"
 #include "opencv2/imgproc.hpp"
 #include "opencv2/video/tracking.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "nav_msgs/msg/odometry.hpp"
+#include "sensor_msgs/msg/camera_info.hpp"
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/imu.hpp"
 #include "drone_interfaces/msg/flow_status.hpp"
@@ -29,6 +31,7 @@ class FrontFlowNode : public rclcpp::Node {
 public:
   FrontFlowNode() : Node("front_flow_node") {
     this->declare_parameter("image_topic", "/camera/front/image_raw");
+    this->declare_parameter("camera_info_topic", "/camera/front/camera_info");
     this->declare_parameter("hfov_rad", 1.047);
     this->declare_parameter("ttc_warning_sec", 2.0);
     this->declare_parameter("max_corners", 110);
@@ -41,6 +44,20 @@ public:
     image_sub_ = this->create_subscription<sensor_msgs::msg::Image>(
       topic, sensor_qos,
       std::bind(&FrontFlowNode::image_callback, this, std::placeholders::_1));
+
+    cam_info_sub_ = this->create_subscription<sensor_msgs::msg::CameraInfo>(
+      this->get_parameter("camera_info_topic").as_string(), sensor_qos,
+      [this](const sensor_msgs::msg::CameraInfo & msg) {
+        if (msg.k[0] > 1.0 && msg.width > 0 && msg.height > 0) {
+          const double sx = 320.0 / static_cast<double>(msg.width);
+          const double sy = 240.0 / static_cast<double>(msg.height);
+          cam_fx_ = msg.k[0] * sx;
+          cam_fy_ = msg.k[4] * sy;
+          cam_cx_ = msg.k[2] * sx;
+          cam_cy_ = msg.k[5] * sy;
+          has_cam_info_ = true;
+        }
+      });
 
     imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
       "/imu/data", sensor_qos, [this](const sensor_msgs::msg::Imu & msg) {
@@ -155,10 +172,10 @@ private:
       cv::Size(19, 19), 3);
 
     const double hfov = this->get_parameter("hfov_rad").as_double();
-    const double fx = 320.0 / (2.0 * std::tan(hfov * 0.5));
-    const double fy = fx;
-    constexpr double cx = 160.0;
-    constexpr double cy = 120.0;
+    const double fx = has_cam_info_ ? cam_fx_ : (320.0 / (2.0 * std::tan(hfov * 0.5)));
+    const double fy = has_cam_info_ ? cam_fy_ : fx;
+    const double cx = has_cam_info_ ? cam_cx_ : 160.0;
+    const double cy = has_cam_info_ ? cam_cy_ : 120.0;
 
     // ROS camera optical rates from body FLU IMU rates:
     // optical X = -Y_flu, optical Y = -Z_flu, optical Z = +X_flu
@@ -244,10 +261,11 @@ private:
       : 0.0;
 
     const double ttc_warn = this->get_parameter("ttc_warning_sec").as_double();
-    const bool yaw_steady = (std::abs(gyro_z_) < 0.75);
+    const bool attitude_steady =
+      (std::abs(gyro_z_) < 0.60) && (std::abs(gyro_x_) < 0.28) && (std::abs(gyro_y_) < 0.28);
     const bool forward_moving = (v_fwd_ > 0.25);
-    const bool looming = forward_moving && yaw_steady && (c_ttc < ttc_warn);
-    const double dist_est = (forward_moving && yaw_steady && c_ttc < 10.0)
+    const bool looming = forward_moving && attitude_steady && (c_ttc < ttc_warn);
+    const double dist_est = (forward_moving && attitude_steady && c_ttc < 10.0)
       ? std::clamp(v_fwd_ * c_ttc, 0.4, 12.0)
       : 12.0;
 
@@ -261,7 +279,7 @@ private:
     out.stamp = stamp;
     flow_pub_->publish(out);
 
-    // Publish 24-ray motion-stereo scan when translating forward steadily
+    // Publish 24-ray motion-stereo scan requiring >=4 consistent corners & low IQR spread
     drone_interfaces::msg::MonoScan scan;
     scan.header.stamp = stamp;
     scan.header.frame_id = "base_link";
@@ -271,15 +289,21 @@ private:
     scan.ranges.assign(static_cast<size_t>(num_rays), static_cast<float>(max_range));
     scan.valid.assign(static_cast<size_t>(num_rays), false);
 
-    if (v_fwd_ > 0.30 && yaw_steady) {
+    if (v_fwd_ > 0.30 && attitude_steady) {
       for (int k = 0; k < num_rays; ++k) {
         auto & bd = bin_divs[static_cast<size_t>(k)];
-        if (bd.size() < 2) {
+        if (bd.size() < 4) {
           continue;
         }
-        const double med_div = median_of(bd, 0.0);
+        std::sort(bd.begin(), bd.end());
+        const double q25 = bd[bd.size() / 4];
+        const double med_div = bd[bd.size() / 2];
+        const double q75 = bd[(3 * bd.size()) / 4];
+        if ((q75 - q25) > (0.45 * std::abs(med_div) + 0.35)) {
+          continue;  // High variance/aliasing in this column; skip noisy pseudo-range
+        }
         scan.valid[static_cast<size_t>(k)] = true;
-        if (med_div > 0.14) {
+        if (med_div > 0.20) {
           scan.ranges[static_cast<size_t>(k)] = static_cast<float>(
             std::clamp(v_fwd_ / med_div, 0.4, max_range));
         } else {
@@ -294,6 +318,7 @@ private:
   }
 
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr cam_info_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Publisher<drone_interfaces::msg::FlowStatus>::SharedPtr flow_pub_;
@@ -314,6 +339,8 @@ private:
   double prev_yaw_ = 0.0;
   bool has_imu_ = false;
   bool has_odom_pos_ = false;
+  bool has_cam_info_ = false;
+  double cam_fx_ = 277.1, cam_fy_ = 277.1, cam_cx_ = 160.0, cam_cy_ = 120.0;
 };
 
 int main(int argc, char * argv[]) {

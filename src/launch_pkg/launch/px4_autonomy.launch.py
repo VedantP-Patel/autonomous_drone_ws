@@ -19,6 +19,7 @@ def generate_launch_description():
     serial_dev = LaunchConfiguration('serial_dev')
     baud = LaunchConfiguration('baud')
     auto_arm = LaunchConfiguration('auto_arm')
+    gps_denied = LaunchConfiguration('gps_denied')
     launch_agent = LaunchConfiguration('launch_agent')
     esp32_dev = LaunchConfiguration('esp32_dev')
     launch_esp32_agent = LaunchConfiguration('launch_esp32_agent')
@@ -27,6 +28,7 @@ def generate_launch_description():
         DeclareLaunchArgument('serial_dev', default_value='/dev/serial0'),
         DeclareLaunchArgument('baud', default_value='921600'),
         DeclareLaunchArgument('auto_arm', default_value='false'),
+        DeclareLaunchArgument('gps_denied', default_value='false'),
         DeclareLaunchArgument('launch_agent', default_value='true'),
         DeclareLaunchArgument('esp32_dev', default_value='/dev/ttyUSB0'),
         DeclareLaunchArgument('launch_esp32_agent', default_value='false'),
@@ -47,7 +49,10 @@ def generate_launch_description():
             package='autopilot_bridge_pkg',
             executable='px4_offboard_bridge',
             output='screen',
-            parameters=[{'auto_arm': auto_arm}],
+            parameters=[{
+                'auto_arm': auto_arm,
+                'relay_visual_odom': gps_denied,
+            }],
         ),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(autonomy_launch),

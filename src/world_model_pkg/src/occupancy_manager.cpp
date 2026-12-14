@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "opencv2/imgproc.hpp"
@@ -15,20 +17,27 @@
 
 using namespace std::chrono_literals;
 
+struct PoseSample {
+  rclcpp::Time stamp;
+  double x;
+  double y;
+  double yaw;
+};
+
 class OccupancyManager : public rclcpp::Node {
 public:
   OccupancyManager() : Node("occupancy_manager") {
     this->declare_parameter("grid_size", 120);
     this->declare_parameter("resolution", 0.25);
     this->declare_parameter("world_fixed", true);
-    this->declare_parameter("robot_radius", 0.70);
-    this->declare_parameter("inflation_radius", 1.65);
+    this->declare_parameter("robot_radius", 0.55);
+    this->declare_parameter("inflation_radius", 1.45);
     this->declare_parameter("high_threat_threshold", 0.5);
-    this->declare_parameter("log_odds_hit", 0.85);
-    this->declare_parameter("log_odds_miss", 0.35);
-    this->declare_parameter("log_odds_thresh", 0.60);
-    this->declare_parameter("log_odds_min", -2.5);
-    this->declare_parameter("log_odds_max", 3.5);
+    this->declare_parameter("log_odds_hit", 0.42);
+    this->declare_parameter("log_odds_miss", 0.45);
+    this->declare_parameter("log_odds_thresh", 0.80);
+    this->declare_parameter("log_odds_min", -2.0);
+    this->declare_parameter("log_odds_max", 3.0);
 
     const int sz = std::clamp(static_cast<int>(this->get_parameter("grid_size").as_int()), 10, 400);
     init_grid_storage(sz);
@@ -52,13 +61,23 @@ public:
           2.0 * (q.w * q.z + q.x * q.y),
           1.0 - 2.0 * (q.y * q.y + q.z * q.z));
         has_odom_ = true;
+
+        const rclcpp::Time ts = (msg.header.stamp.sec == 0 && msg.header.stamp.nanosec == 0)
+          ? this->now()
+          : rclcpp::Time(msg.header.stamp);
+        pose_history_.push_back({ts, drone_x_, drone_y_, drone_yaw_});
+        while (pose_history_.size() > 60) {
+          pose_history_.pop_front();
+        }
       });
 
     grid_pub_ = this->create_publisher<nav_msgs::msg::OccupancyGrid>("/occupancy_grid", 10);
     marker_pub_ = this->create_publisher<visualization_msgs::msg::Marker>("/occupancy_markers", 10);
     timer_ = this->create_timer(150ms, std::bind(&OccupancyManager::publish_grid, this));
 
-    RCLCPP_INFO(this->get_logger(), "OccupancyManager started (Log-Odds Bresenham raycast + ESDF costmap)");
+    RCLCPP_INFO(
+      this->get_logger(),
+      "OccupancyManager started (pose-synced Log-Odds raycast + ESDF + 3-tier /occupancy_markers)");
   }
 
 private:
@@ -67,6 +86,46 @@ private:
     if (grid_size_ != size || log_odds_.size() != need) {
       grid_size_ = size;
       log_odds_.assign(need, 0.0f);
+    }
+  }
+
+  static double unwrap_angle_diff(double a, double b) {
+    constexpr double kPi = 3.14159265358979323846;
+    double d = a - b;
+    while (d > kPi) d -= 2.0 * kPi;
+    while (d < -kPi) d += 2.0 * kPi;
+    return d;
+  }
+
+  void lookup_pose(const rclcpp::Time & stamp, double & px, double & py, double & pyaw) const {
+    px = drone_x_;
+    py = drone_y_;
+    pyaw = drone_yaw_;
+    if (pose_history_.empty() || stamp.nanoseconds() == 0) {
+      return;
+    }
+    if (stamp <= pose_history_.front().stamp) {
+      if ((pose_history_.front().stamp - stamp).seconds() < 1.0) {
+        px = pose_history_.front().x;
+        py = pose_history_.front().y;
+        pyaw = pose_history_.front().yaw;
+      }
+      return;
+    }
+    if (stamp >= pose_history_.back().stamp) {
+      return;
+    }
+    for (size_t i = 1; i < pose_history_.size(); ++i) {
+      if (pose_history_[i].stamp >= stamp) {
+        const auto & p0 = pose_history_[i - 1];
+        const auto & p1 = pose_history_[i];
+        const double span = (p1.stamp - p0.stamp).seconds();
+        const double alpha = (span > 1e-6) ? std::clamp((stamp - p0.stamp).seconds() / span, 0.0, 1.0) : 1.0;
+        px = p0.x + alpha * (p1.x - p0.x);
+        py = p0.y + alpha * (p1.y - p0.y);
+        pyaw = p0.yaw + alpha * unwrap_angle_diff(p1.yaw, p0.yaw);
+        return;
+      }
     }
   }
 
@@ -88,9 +147,8 @@ private:
 
   void bresenham_ray(
     int x0, int y0, int x1, int y1, bool hit_end,
-    float l_hit, float l_miss, float l_min, float l_max,
     std::vector<uint8_t> & scan_hits,
-    std::vector<uint8_t> & scan_misses)
+    std::vector<uint8_t> & scan_misses) const
   {
     int dx = std::abs(x1 - x0);
     int dy = std::abs(y1 - y0);
@@ -123,10 +181,6 @@ private:
         cy += sy;
       }
     }
-    (void)l_hit;
-    (void)l_miss;
-    (void)l_min;
-    (void)l_max;
   }
 
   void scan_callback(const drone_interfaces::msg::MonoScan::SharedPtr msg) {
@@ -140,13 +194,16 @@ private:
     double origin_x = 0.0, origin_y = 0.0;
     compute_origin(size, res, origin_x, origin_y);
 
+    double px = 0.0, py = 0.0, pyaw = 0.0;
+    lookup_pose(rclcpp::Time(msg->header.stamp), px, py, pyaw);
+
     const float l_hit = static_cast<float>(this->get_parameter("log_odds_hit").as_double());
     const float l_miss = static_cast<float>(this->get_parameter("log_odds_miss").as_double());
     const float l_min = static_cast<float>(this->get_parameter("log_odds_min").as_double());
     const float l_max = static_cast<float>(this->get_parameter("log_odds_max").as_double());
 
-    const int sx = static_cast<int>(std::floor((drone_x_ - origin_x) / res));
-    const int sy = static_cast<int>(std::floor((drone_y_ - origin_y) / res));
+    const int sx = static_cast<int>(std::floor((px - origin_x) / res));
+    const int sy = static_cast<int>(std::floor((py - origin_y) / res));
 
     std::vector<uint8_t> scan_hits(static_cast<size_t>(size * size), 0);
     std::vector<uint8_t> scan_misses(static_cast<size_t>(size * size), 0);
@@ -162,15 +219,14 @@ private:
       }
       const bool hit_end = (r < msg->range_max - 0.25f);
       const double ray_r = std::min(static_cast<double>(r), static_cast<double>(msg->range_max));
-      const double az = drone_yaw_ + msg->angle_min + (static_cast<double>(k) + 0.5) * msg->angle_increment;
-      const double ex = drone_x_ + ray_r * std::cos(az);
-      const double ey = drone_y_ + ray_r * std::sin(az);
+      const double az = pyaw + msg->angle_min + (static_cast<double>(k) + 0.5) * msg->angle_increment;
+      const double ex = px + ray_r * std::cos(az);
+      const double ey = py + ray_r * std::sin(az);
       const int gx = static_cast<int>(std::floor((ex - origin_x) / res));
       const int gy = static_cast<int>(std::floor((ey - origin_y) / res));
-      bresenham_ray(sx, sy, gx, gy, hit_end, l_hit, l_miss, l_min, l_max, scan_hits, scan_misses);
+      bresenham_ray(sx, sy, gx, gy, hit_end, scan_hits, scan_misses);
     }
 
-    // Per-scan hit-wins rule: an occupied endpoint in this scan is never cleared by sibling rays
     for (size_t i = 0; i < log_odds_.size(); ++i) {
       if (scan_hits[i]) {
         log_odds_[i] = std::min(l_max, log_odds_[i] + l_hit);
@@ -191,7 +247,6 @@ private:
     const double res = std::max(0.05, this->get_parameter("resolution").as_double());
     const double robot_r = std::max(0.1, this->get_parameter("robot_radius").as_double());
     const double infl_r = std::max(robot_r + res, this->get_parameter("inflation_radius").as_double());
-    const double high_threat = this->get_parameter("high_threat_threshold").as_double();
     const float l_thresh = static_cast<float>(this->get_parameter("log_odds_thresh").as_double());
     const float l_max = static_cast<float>(this->get_parameter("log_odds_max").as_double());
 
@@ -199,10 +254,10 @@ private:
     double origin_x = 0.0, origin_y = 0.0;
     compute_origin(size, res, origin_x, origin_y);
 
-    // 255 = free cell for OpenCV distanceTransform; 0 = occupied
+    // 255 = free cell for OpenCV distanceTransform; 0 = true occupied core
     cv::Mat free_mask(size, size, CV_8UC1, cv::Scalar(255));
 
-    // Layer 1: Persistent Log-Odds static map
+    // Layer 1: Confirmed Log-Odds static map (>=2 consistent frames)
     for (int y = 0; y < size; ++y) {
       uchar * row = free_mask.ptr<uchar>(y);
       for (int x = 0; x < size; ++x) {
@@ -212,10 +267,17 @@ private:
       }
     }
 
-    // Layer 2: WorldObjects (reinforce static walls if scan inactive + project dynamic actors + vel buffer)
+    // Layer 2: Dynamic actors (+ static fallback strictly when /mono_scan is absent in unit tests)
     if (latest_world_) {
       for (const auto & obj : latest_world_->objects) {
         const bool is_static = is_static_label(obj.label);
+        if (is_static && has_scan_) {
+          // Never re-stamp static WorldObjects over raycast-cleared free space!
+          continue;
+        }
+        if (obj.distance > 10.0f) {
+          continue;
+        }
         const auto mark_cell = [&](double wx, double wy) {
           const int gx = static_cast<int>(std::floor((wx - origin_x) / res));
           const int gy = static_cast<int>(std::floor((wy - origin_y) / res));
@@ -228,19 +290,12 @@ private:
         };
 
         mark_cell(obj.x_world, obj.y_world);
-
-        // Short velocity lookahead buffer for moving obstacles (without writing to static log-odds)
         if (!is_static && std::hypot(obj.velocity_x, obj.velocity_y) > 0.25) {
-          mark_cell(obj.x_world + obj.velocity_x * 0.4, obj.y_world + obj.velocity_y * 0.4);
-          mark_cell(obj.x_world + obj.velocity_x * 0.8, obj.y_world + obj.velocity_y * 0.8);
+          mark_cell(obj.x_world + obj.velocity_x * 0.35, obj.y_world + obj.velocity_y * 0.35);
         }
       }
     }
 
-    const double extra_threat_penalty = high_threat > 0.0 ? 0.0 : 0.0;
-    (void)extra_threat_penalty;
-
-    // Exact Euclidean Signed Distance Field (ESDF) over 2D grid in ~0.05 ms
     cv::Mat dist_px;
     cv::distanceTransform(free_mask, dist_px, cv::DIST_L2, 5);
 
@@ -261,14 +316,15 @@ private:
     mk.id = 0;
     mk.type = visualization_msgs::msg::Marker::CUBE_LIST;
     mk.action = visualization_msgs::msg::Marker::ADD;
-    mk.scale.x = res * 0.90;
-    mk.scale.y = res * 0.90;
-    mk.scale.z = 0.25;
+    mk.scale.x = res * 0.88;
+    mk.scale.y = res * 0.88;
+    mk.scale.z = 0.22;
     mk.pose.orientation.w = 1.0;
 
     const double infl_span = std::max(0.05, infl_r - robot_r);
     for (int y = 0; y < size; ++y) {
       const float * drow = dist_px.ptr<float>(y);
+      const uchar * frow = free_mask.ptr<uchar>(y);
       for (int x = 0; x < size; ++x) {
         const double d_m = static_cast<double>(drow[x]) * res;
         int8_t cost = 0;
@@ -280,16 +336,21 @@ private:
         }
         occ.data[static_cast<size_t>(y * size + x)] = cost;
 
-        if (cost >= 35) {
+        // 3-tier crisp RViz markers: tall bright Red for true occupied walls vs translucent Coral/Amber buffer
+        if (frow[x] == 0 || cost >= 50) {
           geometry_msgs::msg::Point pt;
           pt.x = origin_x + (x + 0.5) * res;
           pt.y = origin_y + (y + 0.5) * res;
-          pt.z = (cost >= 95) ? 0.22 : 0.08;
           std_msgs::msg::ColorRGBA col;
-          if (cost >= 95) {
-            col.r = 0.95f; col.g = 0.15f; col.b = 0.15f; col.a = 0.85f;
+          if (frow[x] == 0) {
+            pt.z = 0.28;
+            col.r = 0.95f; col.g = 0.12f; col.b = 0.12f; col.a = 0.92f;
+          } else if (cost >= 95) {
+            pt.z = 0.10;
+            col.r = 0.95f; col.g = 0.42f; col.b = 0.10f; col.a = 0.35f;
           } else {
-            col.r = 1.0f; col.g = 0.65f; col.b = 0.10f; col.a = 0.35f;
+            pt.z = 0.02;
+            col.r = 1.0f; col.g = 0.72f; col.b = 0.12f; col.a = 0.16f;
           }
           mk.points.push_back(pt);
           mk.colors.push_back(col);
@@ -309,6 +370,7 @@ private:
   rclcpp::TimerBase::SharedPtr timer_;
 
   drone_interfaces::msg::WorldObjects::SharedPtr latest_world_;
+  std::deque<PoseSample> pose_history_;
   std::vector<float> log_odds_;
   int grid_size_ = 120;
   double drone_x_ = 0.0;

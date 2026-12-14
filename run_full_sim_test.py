@@ -15,8 +15,8 @@ from rclpy.node import Node
 from rclpy.qos import QoSPresetProfiles
 from std_msgs.msg import Bool, String
 from rosgraph_msgs.msg import Clock
-from sensor_msgs.msg import BatteryState, Image, Imu
-from geometry_msgs.msg import Point, TwistStamped
+from sensor_msgs.msg import BatteryState, Image, Imu, LaserScan
+from geometry_msgs.msg import Point, PoseStamped, TwistStamped
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from geometry_msgs.msg import PointStamped
 from mavros_msgs.msg import ExtendedState
@@ -56,6 +56,7 @@ class SimTestHarness(Node):
         self.front_img_pub = self.create_publisher(Image, '/camera/front/image_raw', sensor_qos)
         self.down_img_pub = self.create_publisher(Image, '/camera/downward/image_raw', sensor_qos)
         self.cmd_pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
+        self.vis_odom_pub = self.create_publisher(Odometry, '/visual_odom', 10)
         self.mav_odom_pub = self.create_publisher(Odometry, '/mavros/local_position/odom', sensor_qos)
         self.mav_ext_pub = self.create_publisher(ExtendedState, '/mavros/extended_state', 10)
 
@@ -78,6 +79,8 @@ class SimTestHarness(Node):
         self.create_subscription(Image, '/camera/front/image_raw', self._cb_front_img, sensor_qos)
         self.create_subscription(Image, '/camera/downward/image_raw', self._cb_down_img, sensor_qos)
         self.create_subscription(TwistStamped, '/mavros/setpoint_velocity/cmd_vel', self._cb_mav_vel, 10)
+        self.create_subscription(PoseStamped, '/mavros/vision_pose/pose', self._cb_mav_vp, 10)
+        self.create_subscription(LaserScan, '/mavros/obstacle/send', self._cb_mav_obs, 10)
         self.create_subscription(Bool, '/land_detected', self._cb_land_det, 10)
 
     def reset_observations(self):
@@ -98,6 +101,8 @@ class SimTestHarness(Node):
         self.last_front_img = None
         self.last_down_img = None
         self.mav_vel = None
+        self.mav_vp = None
+        self.mav_obs = None
         self.land_detected = None
 
     def _cb_tracked(self, msg):
@@ -156,6 +161,12 @@ class SimTestHarness(Node):
 
     def _cb_mav_vel(self, msg):
         self.mav_vel = msg
+
+    def _cb_mav_vp(self, msg):
+        self.mav_vp = msg
+
+    def _cb_mav_obs(self, msg):
+        self.mav_obs = msg
 
     def _cb_land_det(self, msg):
         self.land_detected = msg.data
@@ -511,6 +522,77 @@ def run_suite() -> int:
         check('Test 9b: ESDF A* B-Spline Escape from Inflated Start', escaped, f'poses={len(node.planned_path.poses) if node.planned_path else 0}')
     finally:
         stop_procs(map_procs)
+
+    # Phase G: False-Marking Prevention & Hardware VIO / Obstacle Relay (Test 10)
+    node.reset_observations()
+    fp_procs = [
+        subprocess.Popen(['ros2', 'run', 'tracking_pkg', 'tracker_node'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+        subprocess.Popen(['ros2', 'run', 'navigation_pkg', 'distance_fusion_node'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+        subprocess.Popen(['ros2', 'run', 'world_model_pkg', 'occupancy_manager'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+        subprocess.Popen([
+            'ros2', 'run', 'autopilot_bridge_pkg', 'ardupilot_mavros_bridge',
+            '--ros-args', '-p', 'gps_denied:=true', '-p', 'relay_obstacle_scan:=true',
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+    ]
+    try:
+        spin_for(node, 1.0)
+        odom_fp = Odometry()
+        odom_fp.header.frame_id = 'odom'
+        odom_fp.pose.pose.position.z = 2.0
+        odom_fp.pose.pose.orientation.w = 1.0
+
+        # 10a: Distant horizon-grazing wall (h=252, y_bot=252) must resolve >= 12m instead of fake 2.78m
+        det_far = Detections()
+        w_far = Detection()
+        w_far.label = 'wall'
+        w_far.confidence = 0.85
+        w_far.x, w_far.y, w_far.width, w_far.height = 576, 0, 64, 252
+        w_far.center_x, w_far.center_y = 608.0, 126.0
+        for _ in range(5):
+            odom_fp.header.stamp = node.get_clock().now().to_msg()
+            w_far.stamp = odom_fp.header.stamp
+            det_far.detections = [w_far]
+            node.odom_pub.publish(odom_fp)
+            node.det_pub.publish(det_far)
+            spin_for(node, 0.1)
+
+        far_rejected = (node.enriched is not None and
+                        any(o.label == 'wall' and o.estimated_distance >= 12.0 and o.threat_score == 0.0
+                            for o in node.enriched.objects))
+        check('Test 10a: Distant Wall IPM Rejects Hallucination', far_rejected,
+              f'dist={node.enriched.objects[0].estimated_distance:.1f}m' if node.enriched else 'none')
+
+        # 10b: Single-frame scan noise must NOT mark occupancy_grid >= 95
+        one_shot = MonoScan()
+        one_shot.header.stamp = node.get_clock().now().to_msg()
+        one_shot.header.frame_id = 'base_link'
+        one_shot.angle_min = -0.5235
+        one_shot.angle_increment = 1.047 / 24.0
+        one_shot.range_max = 8.0
+        one_shot.ranges = [8.0] * 24
+        one_shot.ranges[12] = 1.5
+        one_shot.valid = [True] * 24
+        node.mono_scan_pub.publish(one_shot)
+        spin_for(node, 0.4)
+        single_shot_ignored = (node.occ_raw is not None and max(node.occ_raw.data) < 95)
+        check('Test 10b: Single-Frame Glitch Rejected by Log-Odds Threshold', single_shot_ignored,
+              f'max_cost={max(node.occ_raw.data) if node.occ_raw else None}')
+
+        # 10c: ArduPilot Hardware VIO + ObstacleDistance relay
+        vo = Odometry()
+        vo.header.frame_id = 'odom'
+        vo.pose.pose.position.x = 1.25
+        for _ in range(5):
+            vo.header.stamp = node.get_clock().now().to_msg()
+            one_shot.header.stamp = vo.header.stamp
+            node.vis_odom_pub.publish(vo)
+            node.mono_scan_pub.publish(one_shot)
+            spin_for(node, 0.08)
+        relay_ok = (node.mav_vp is not None and abs(node.mav_vp.pose.position.x - 1.25) < 0.05 and
+                    node.mav_obs is not None and len(node.mav_obs.ranges) == 24)
+        check('Test 10c: Hardware VIO & OBSTACLE_DISTANCE Relay', relay_ok)
+    finally:
+        stop_procs(fp_procs)
 
     node.destroy_node()
     rclpy.shutdown()

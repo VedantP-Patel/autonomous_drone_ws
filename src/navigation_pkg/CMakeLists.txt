@@ -15,6 +15,8 @@ find_package(drone_interfaces REQUIRED)
 add_executable(distance_fusion_node src/distance_fusion_node.cpp)
 target_link_libraries(distance_fusion_node PUBLIC
   rclcpp::rclcpp
+  ${nav_msgs_TARGETS}
+  ${sensor_msgs_TARGETS}
   ${drone_interfaces_TARGETS}
 )
 

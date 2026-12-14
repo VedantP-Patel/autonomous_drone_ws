@@ -287,7 +287,7 @@ private:
 
         const int8_t c = cell_cost(g, nx, ny);
         const bool escaping_start =
-          started_in_lethal && (cur_c >= lethal) && (std::hypot(nx - sx, ny - sy) <= 7.5);
+          started_in_lethal && (cur_c >= lethal) && (std::hypot(nx - sx, ny - sy) <= 6.5);
         if (c >= lethal && !escaping_start) {
           continue;
         }

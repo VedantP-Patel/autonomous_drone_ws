@@ -8,7 +8,6 @@
 
 #include "rclcpp/rclcpp.hpp"
 #include "nav_msgs/msg/odometry.hpp"
-#include "drone_interfaces/msg/flow_status.hpp"
 #include "drone_interfaces/msg/tracked_objects.hpp"
 #include "drone_interfaces/msg/world_object.hpp"
 #include "drone_interfaces/msg/world_objects.hpp"
@@ -32,19 +31,16 @@ struct WorldObjectState {
 class WorldModelNode : public rclcpp::Node {
 public:
   WorldModelNode() : Node("world_model_node") {
-    this->declare_parameter("memory_timeout", 1.5);
-    this->declare_parameter("static_memory_timeout", 30.0);
-    this->declare_parameter("static_dedup_radius", 0.70);
+    this->declare_parameter("memory_timeout", 1.2);
+    this->declare_parameter("static_memory_timeout", 8.0);
+    this->declare_parameter("static_dedup_radius", 0.75);
+    this->declare_parameter("max_tracked_range", 10.0);
     this->declare_parameter("image_width", 640.0);
     this->declare_parameter("hfov_rad", 1.047);
 
     enriched_sub_ = this->create_subscription<drone_interfaces::msg::TrackedObjects>(
       "/tracked_objects_enriched", 10,
       std::bind(&WorldModelNode::objects_callback, this, std::placeholders::_1));
-
-    flow_sub_ = this->create_subscription<drone_interfaces::msg::FlowStatus>(
-      "/flow_status", 10,
-      std::bind(&WorldModelNode::flow_callback, this, std::placeholders::_1));
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
       "/odom", 10, [this](const nav_msgs::msg::Odometry & msg) {
@@ -60,7 +56,7 @@ public:
     world_pub_ = this->create_publisher<drone_interfaces::msg::WorldObjects>("/world_model", 10);
     timer_ = this->create_timer(100ms, std::bind(&WorldModelNode::update_and_publish, this));
 
-    RCLCPP_INFO(this->get_logger(), "WorldModelNode started (persistent static walls + dynamic world memory)");
+    RCLCPP_INFO(this->get_logger(), "WorldModelNode started (clean tracked world memory)");
   }
 
 private:
@@ -75,15 +71,20 @@ private:
     const double img_width = this->get_parameter("image_width").as_double();
     const double img_center = img_width * 0.5;
     const double hfov = this->get_parameter("hfov_rad").as_double();
+    const double max_range = this->get_parameter("max_tracked_range").as_double();
     const double fx = img_width / (2.0 * std::tan(hfov * 0.5));
     const auto now = this->now();
     const double cos_y = std::cos(drone_yaw_);
     const double sin_y = std::sin(drone_yaw_);
 
     for (const auto & obj : msg->objects) {
-      const double dist = (obj.estimated_distance > 0.0f && std::isfinite(obj.estimated_distance))
-        ? static_cast<double>(obj.estimated_distance)
-        : 5.0;
+      if (!std::isfinite(obj.estimated_distance) ||
+          obj.estimated_distance <= 0.1f ||
+          obj.estimated_distance > max_range)
+      {
+        continue;
+      }
+      const double dist = static_cast<double>(obj.estimated_distance);
       const double lateral_offset = -((obj.center_x - img_center) / fx) * dist;
 
       // Body-local (forward=dist, left=lateral_offset) -> ENU world frame
@@ -136,38 +137,6 @@ private:
     }
   }
 
-  void flow_callback(const drone_interfaces::msg::FlowStatus::SharedPtr msg) {
-    if (!has_odom_ || !msg->obstacle_looming) {
-      return;
-    }
-    const double dist = std::clamp(static_cast<double>(msg->center_distance_est), 0.5, 8.0);
-    const double cos_y = std::cos(drone_yaw_);
-    const double sin_y = std::sin(drone_yaw_);
-    const double x_world = drone_x_ + dist * cos_y;
-    const double y_world = drone_y_ + dist * sin_y;
-
-    // Spatial quantization (0.5m cells) generates persistent wall cell IDs in odom frame
-    const int gx = static_cast<int>(std::llround(x_world * 2.0));
-    const int gy = static_cast<int>(std::llround(y_world * 2.0));
-    const int32_t cell_id = -10000 - ((gx & 0xFF) * 256 + (gy & 0xFF));
-    const auto now = this->now();
-    const double threat = std::clamp(1.0 - static_cast<double>(msg->center_ttc) / 3.0, 0.2, 1.0);
-
-    memory_[cell_id] = {
-      cell_id,
-      "wall",
-      gx * 0.5,
-      gy * 0.5,
-      dist,
-      0.0,
-      0.0,
-      threat,
-      true,
-      now,
-      now
-    };
-  }
-
   void update_and_publish() {
     const double dyn_timeout = this->get_parameter("memory_timeout").as_double();
     const double static_timeout = this->get_parameter("static_memory_timeout").as_double();
@@ -182,7 +151,6 @@ private:
         continue;
       }
 
-      // Predict dynamic objects forward briefly during occlusion; static walls stay fixed
       const double dt = (now - it->second.last_updated).seconds();
       if (!it->second.is_static && dt > 0.0 && (now - it->second.last_seen).seconds() > 0.1) {
         it->second.x_world += it->second.vx * dt;
@@ -212,7 +180,6 @@ private:
   }
 
   rclcpp::Subscription<drone_interfaces::msg::TrackedObjects>::SharedPtr enriched_sub_;
-  rclcpp::Subscription<drone_interfaces::msg::FlowStatus>::SharedPtr flow_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Publisher<drone_interfaces::msg::WorldObjects>::SharedPtr world_pub_;
   rclcpp::TimerBase::SharedPtr timer_;

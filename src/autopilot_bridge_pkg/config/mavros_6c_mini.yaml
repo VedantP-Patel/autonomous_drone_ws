@@ -20,3 +20,4 @@ mavros_node:
       - "command"
       - "vision_pose"
       - "vision_speed"
+      - "obstacle_distance"

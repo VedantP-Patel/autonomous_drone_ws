@@ -19,11 +19,11 @@ flowchart TD
   end
 
   subgraph S2["Stage 2: Dual-Monocular Vision & Tracking"]
-    F5["5. detector_node.cpp (YOLO / Depth ONNX / Gazebo HSV + 24-ray MonoScan)"]
+    F5["5. detector_node.cpp (CameraInfo + YOLO/Depth/Floor-Seam + pure-IPM MonoScan)"]
     F6["6. tracker_node.cpp (Kalman Filter + Hungarian IDs)"]
-    F7["7. distance_fusion_node.cpp (k/h + close-wall threat score)"]
-    F8["8. front_flow_node.cpp (3-axis derotation, dynamic FOE, flow MonoScan)"]
-    F9["9. downward_vision_node.cpp (MAD-filtered Flow Odom + ArUco)"]
+    F7["7. distance_fusion_node.cpp (k/h + pure floor-contact wall IPM)"]
+    F8["8. front_flow_node.cpp (3-axis derotation, FOE, IQR-gated flow MonoScan)"]
+    F9["9. downward_vision_node.cpp (CameraInfo-scaled Flow Odom + ArUco)"]
     F10["10. obstacle_manager & collision_predictor"]
     F5 --> F6 --> F7 --> F10
     F8 --> F10
@@ -31,8 +31,8 @@ flowchart TD
   end
 
   subgraph S3["Stage 3: Log-Odds Memory, ESDF & B-Spline Planning"]
-    F11["11. world_model_node.cpp (30s static wall memory in odom)"]
-    F12["12. occupancy_manager (Log-Odds raycast + ESDF + RViz markers)"]
+    F11["11. world_model_node.cpp (8s range-capped static memory in odom)"]
+    F12["12. occupancy_manager (Pose-synced Log-Odds + ESDF + 3-tier Markers)"]
     F13["13. behavior_manager & avoidance_planner (costmap-checked)"]
     F14["14. path_planner.cpp (10 Hz ESDF A* + Cubic B-Spline smoother)"]
     F11 --> F12 --> F14
@@ -66,14 +66,14 @@ flowchart TD
 | **2** | [mock_drone.cpp](file:///home/vedan/autonomous_drone_ws/src/mission_pkg/src/mock_drone.cpp) | `create_wall_timer`, body-to-world `cos/sin` rotation, quaternion encoding. |
 | **3** | [camera_node.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/camera_node.cpp) | ROS 2 parameters (`declare_parameter`) and `sensor_msgs/Image` layout. |
 | **4** | [Detection.msg](file:///home/vedan/autonomous_drone_ws/src/drone_interfaces/msg/Detection.msg), [TrackedObject.msg](file:///home/vedan/autonomous_drone_ws/src/drone_interfaces/msg/TrackedObject.msg), [FlowStatus.msg](file:///home/vedan/autonomous_drone_ws/src/drone_interfaces/msg/FlowStatus.msg), [MonoScan.msg](file:///home/vedan/autonomous_drone_ws/src/drone_interfaces/msg/MonoScan.msg), [WorldObject.msg](file:///home/vedan/autonomous_drone_ws/src/drone_interfaces/msg/WorldObject.msg), [MissionState.msg](file:///home/vedan/autonomous_drone_ws/src/drone_interfaces/msg/MissionState.msg) | All custom messages passed between nodes (incl. 24-ray monocular pseudo-scan `MonoScan` and `Detections`/`TrackedObjects`/`WorldObjects`). |
-| **5** | [detector_node.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/detector_node.cpp) | `cv_bridge`, `SensorDataQoS()`, `gazebo_color_mode` vs. real ONNX (`model_path` YOLO + `depth_model_path`), ground-plane depth & `/mono_scan`. |
+| **5** | [detector_node.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/detector_node.cpp) | `cv_bridge`, `SensorDataQoS()`, `CameraInfo` undistortion, color-agnostic floor-seam + `gazebo_color_mode` / ONNX, pure-IPM `/mono_scan`. |
 | **6** | [tracker_node.cpp](file:///home/vedan/autonomous_drone_ws/src/tracking_pkg/src/tracker_node.cpp) | 2D Kalman Filter (`predict`/`update`) + Hungarian bipartite assignment. |
-| **7** | [distance_fusion_node.cpp](file:///home/vedan/autonomous_drone_ws/src/navigation_pkg/src/distance_fusion_node.cpp) | Monocular pinhole `k / height` + close-wall extrapolation + closing-rate threat scoring. |
-| **8** | [front_flow_node.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/front_flow_node.cpp) | Shi-Tomasi + PyrLK flow, 3-axis rotational derotation, velocity-shifted FOE `TTC`, and `/flow_mono_scan`. |
-| **9** | [downward_vision_node.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/downward_vision_node.cpp) | MAD-filtered ground optical flow (`/visual_odom`) + `DICT_4X4_50` ArUco pad detection. |
+| **7** | [distance_fusion_node.cpp](file:///home/vedan/autonomous_drone_ws/src/navigation_pkg/src/distance_fusion_node.cpp) | Monocular pinhole `k / height` + pure floor-contact IPM (`wall` horizon check) & closing-rate threat scoring. |
+| **8** | [front_flow_node.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/front_flow_node.cpp) | `CameraInfo` scaling, Shi-Tomasi + PyrLK flow, 3-axis rotational derotation, attitude/IQR-gated `/flow_mono_scan`. |
+| **9** | [downward_vision_node.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/downward_vision_node.cpp) | `CameraInfo`-calibrated MAD-filtered ground optical flow (`/visual_odom`) + `DICT_4X4_50` ArUco pad detection. |
 | **10** | [obstacle_manager.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/obstacle_manager.cpp) & [collision_predictor.cpp](file:///home/vedan/autonomous_drone_ws/src/tracking_pkg/src/collision_predictor.cpp) | Multi-hit debouncing, timer watchdogs, bbox growth looming, and 3D CPA collision math. |
-| **11** | [world_model_node.cpp](file:///home/vedan/autonomous_drone_ws/src/world_model_pkg/src/world_model_node.cpp) | Projecting 2D image + distance into `odom` world coordinates, `30s` static wall memory. |
-| **12** | [occupancy_manager.cpp](file:///home/vedan/autonomous_drone_ws/src/world_model_pkg/src/occupancy_manager.cpp) & [local_map_builder.cpp](file:///home/vedan/autonomous_drone_ws/src/navigation_pkg/src/local_map_builder.cpp) | World-fixed `120x120` Log-Odds Bresenham raycasting, `cv::distanceTransform` ESDF (`robot_radius = 0.70m`), and RViz `/occupancy_markers`. |
+| **11** | [world_model_node.cpp](file:///home/vedan/autonomous_drone_ws/src/world_model_pkg/src/world_model_node.cpp) | Projecting 2D image + distance into `odom` world coordinates, `8s` range-capped (`10m`) static wall memory. |
+| **12** | [occupancy_manager.cpp](file:///home/vedan/autonomous_drone_ws/src/world_model_pkg/src/occupancy_manager.cpp) & [local_map_builder.cpp](file:///home/vedan/autonomous_drone_ws/src/navigation_pkg/src/local_map_builder.cpp) | Pose-synced `120x120` multi-frame Log-Odds (`0.42/0.80`) Bresenham raycasting, ESDF (`robot_radius = 0.55m`), and 3-tier RViz `/occupancy_markers`. |
 | **13** | [behavior_manager.cpp](file:///home/vedan/autonomous_drone_ws/src/planning_pkg/src/behavior_manager.cpp) & [avoidance_planner.cpp](file:///home/vedan/autonomous_drone_ws/src/planning_pkg/src/avoidance_planner.cpp) | Safety arbitration + costmap corridor validation (`/occupancy_grid`) + `0.6s` dwell hysteresis. |
 | **14** | [path_planner.cpp](file:///home/vedan/autonomous_drone_ws/src/planning_pkg/src/path_planner.cpp) | `10 Hz` ESDF-weighted A\*, inflated-start escape, LoS string-pulling, Uniform Cubic B-Spline smoothing. |
 | **15** | [mission_controller.cpp](file:///home/vedan/autonomous_drone_ws/src/mission_pkg/src/mission_controller.cpp) | 6-state FSM, Look-Where-You-Fly yaw gate, S-curve slew limit, direct body-frame stall unstick pulse, watchdogs. |
@@ -165,16 +165,15 @@ flowchart LR
   CAMF -->|"/camera/front/image_raw"| DET["detector_node (10 Hz + Depth ONNX + /mono_scan)"]
   CAMD["Downward RGB Camera"] -->|"/camera/downward/image_raw"| DOWN["downward_vision_node (MAD flow + ArUco)"]
   DET -->|"/detections"| TRK["tracker_node (KF + Hungarian)"]
-  TRK -->|"/tracked_objects"| DF["distance_fusion_node"]
+  TRK -->|"/tracked_objects"| DF["distance_fusion_node (k/h + wall IPM)"]
   TRK -->|"/tracked_objects"| COL["collision_predictor"]
-  DF -->|"/tracked_objects_enriched"| WM["world_model_node (30s Static Memory)"]
+  DF -->|"/tracked_objects_enriched"| WM["world_model_node (8s Static Memory)"]
   FLOW -->|"/flow_mono_scan"| DET
-  FLOW -->|"/flow_status"| WM
   DF -->|"/tracked_objects_enriched"| OM["obstacle_manager"]
-  DET -->|"/mono_scan"| OCC["occupancy_manager (Log-Odds + ESDF + Markers)"]
+  DET -->|"/mono_scan"| OCC["occupancy_manager (Pose-Synced Log-Odds + ESDF + Markers)"]
   WM -->|"/world_model"| OCC
   OCC -->|"/occupancy_grid"| ASTAR["path_planner (10 Hz ESDF A* + Cubic B-Spline)"]
-  OCC -->|"/occupancy_markers"| RVIZ["RViz2 (delayed XCB CUBE_LIST)"]
+  OCC -->|"/occupancy_markers"| RVIZ["RViz2 (delayed XCB 3-tier CUBE_LIST)"]
   MC["mission_controller"] -->|"/mission_waypoint"| ASTAR
   ASTAR -->|"/planned_path"| MC
   OM -->|"/obstacle_detected"| MC
@@ -201,16 +200,17 @@ flowchart LR
 ### Package 2: `vision_pkg` — Monocular Perception
 
 1. **[front_flow_node.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/front_flow_node.cpp)** *(Why this solves "No LiDAR")*
-   - **How it works:** Takes `320x240` grayscale frames, detects up to 90 corners (`cv::goodFeaturesToTrack`), and tracks where they moved in the next frame (`cv::calcOpticalFlowPyrLK`).
+   - **How it works:** Subscribes to `/camera/front/camera_info` for real-lens intrinsic scaling, downscales to `320x240` grayscale, detects up to 90 corners (`cv::goodFeaturesToTrack`), and tracks them (`cv::calcOpticalFlowPyrLK`).
    - **3-Axis Gyro Compensation:** Subtracting full pinhole 3-axis rotational flow (`omega_x = -gyro_y, omega_y = -gyro_z, omega_z = gyro_x`) prevents turns or pitching from faking obstacles.
-   - **Dynamic Focus of Expansion (FOE) & 24-Ray Scan (`/flow_mono_scan`):** When moving forward (`v_fwd > 0.35 m/s`), shifts `(FOE_x, FOE_y)` using lateral/vertical body speeds and outputs `24` horizontal motion-stereo range rays (`Z_k = v_fwd / div_k`, clearing empty rays to `range_max`).
+   - **Attitude- & IQR-Gated 24-Ray Scan (`/flow_mono_scan`):** When moving forward (`v_fwd > 0.35 m/s`) under steady attitude (`|gyro_z| < 0.60`, `|gyro_x|, |gyro_y| < 0.28`), shifts `(FOE_x, FOE_y)`, verifies divergence consistency across `>= 4` points via an IQR spread check (`q75 - q25 <= 0.45 * |med_div| + 0.35`), and outputs `24` motion-stereo range rays (`Z_k = v_fwd / div_k`).
 
 2. **[downward_vision_node.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/downward_vision_node.cpp)** *(Downward Camera)*
-   - **Optical Flow Odometry (`/visual_odom`):** Tracks ground corners (`320x240`), compensates roll/pitch gyro rates, and scales pixel velocity into meters/sec using Pixhawk barometer height `max(0.5, z)` (clamped at `0.5m` so ground noise never explodes velocity).
+   - **Optical Flow Odometry (`/visual_odom`):** Subscribes to `/camera/downward/camera_info` (`fx/fy`), tracks ground corners (`320x240`), compensates roll/pitch gyro rates, and scales pixel velocity into meters/sec using Pixhawk barometer height `max(0.5, z)` (clamped at `0.5m` so ground noise never explodes velocity).
    - **ArUco Precision Landing (`/landing_target`):** Detects `DICT_4X4_50` marker ID `0` on the floor using OpenCV `cv::aruco::ArucoDetector`. From the `0.90m` marker's apparent pixel width, it computes body-frame offset `(x_fwd, y_left)` and height `est_alt` so `mission_controller` centers cleanly on touchdown.
 
 3. **[detector_node.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/detector_node.cpp)**
-   - Runs at `10 Hz` on `/camera/front/image_raw` and publishes both `/detections` and the fused 24-ray `/mono_scan` (blending `YOLO11n` / `gazebo_color_mode`, ground-plane contact distance $z/\tan(\theta)$, `/flow_mono_scan`, and optional calibrated `depth_model_path` ONNX depth).
+   - Runs at `10 Hz` on `/camera/front/image_raw`, undistorting real-lens frames via `/camera/front/camera_info` (`cv::initUndistortRectifyMap`) when distortion coefficients are non-zero.
+   - Publishes both `/detections` and the fused 24-ray `/mono_scan` using **pure floor-contact IPM** (`z / tan(depress)`) for `"wall"` detections (ignoring wall crops ending near/above `horizon_y + 24` so distant >15m corridor walls remain open), plus color-agnostic `detect_floor_seam_obstacles()` (bottom `0.80H..0.95H` floor HSV median+MAD) alongside optional `YOLO11n` / `Depth` ONNX models.
    - **Real vs. Sim Safety Split:** `gazebo_color_mode:=true` is enabled only in `gazebo.launch.py` (for shaded/sunlit `Part2.STL` walls and colored pillars) and forced `false` in `px4_autonomy.launch.py` and `ardupilot_autonomy.launch.py`.
 
 4. **[obstacle_manager.cpp](file:///home/vedan/autonomous_drone_ws/src/vision_pkg/src/obstacle_manager.cpp)**
@@ -239,8 +239,8 @@ flowchart LR
 ### Package 4: `navigation_pkg` — Distance, Threat & Pose Fusion
 
 1. **[distance_fusion_node.cpp](file:///home/vedan/autonomous_drone_ws/src/navigation_pkg/src/distance_fusion_node.cpp)**
-   - Estimates metric distance using calibrated pinhole scaling $d = k / h_{\text{px}}$ (`k = 500` for `person`, `750` for tall `pillar`).
-   - Scores `threat_score` `[0..1]` from the max of: closing box height expansion, proximity `< 2.5m`, and pixel velocity.
+   - Subscribes to `/tracked_objects`, `/odom`, `/imu/data`, and `/camera/front/camera_info`. Uses calibrated pinhole scaling $d = k / h_{\text{px}}$ for `person` (`500/h`) and `pillar` (`1040/h`), while evaluating `"wall"` tracks strictly via **pure floor-contact IPM** (horizon `horizon_y` adjusted by camera pitch; returning `25.0 m` / `threat = 0.0` when `y_bot <= horizon_y + 24.0` so distant corridor walls never hallucinate false `2.7 m` obstacles).
+   - Scores `threat_score` `[0..1]` from closing box expansion, proximity `< 2.5m`, and pixel velocity.
 2. **[state_estimator.cpp](file:///home/vedan/autonomous_drone_ws/src/navigation_pkg/src/state_estimator.cpp)**
    - Blends horizontal velocities `(vx, vy)` from `/odom` + `/visual_odom` (never overwriting global position!) and aligns `/imu/data` yaw with initial `imu_yaw_offset_` before publishing `/local_pose` at `50 Hz`.
 3. **[local_map_builder.cpp](file:///home/vedan/autonomous_drone_ws/src/navigation_pkg/src/local_map_builder.cpp)** & **[path_executor.cpp](file:///home/vedan/autonomous_drone_ws/src/navigation_pkg/src/path_executor.cpp)**
@@ -251,22 +251,23 @@ flowchart LR
 ### Package 5: `world_model_pkg` — Spatial Memory & Inflated Costmap
 
 1. **[world_model_node.cpp](file:///home/vedan/autonomous_drone_ws/src/world_model_pkg/src/world_model_node.cpp)**
-   - Projects detected objects `(center_x, estimated_distance)` through camera intrinsics $f_x = \frac{W}{2 \tan(\text{HFOV}/2)}$ into ENU `odom` coordinates `(x_world, y_world)`.
-   - Projects looming optical-flow walls (`/flow_status`) into spatially quantized `0.5m` `odom` cells with **`15.0s` static memory** (while moving `"person"` tracks decay in `2.0s` with linear occlusion prediction).
-   - **Why 15s static memory matters:** Without LiDAR, turning sideways makes a wall leave your front camera FOV. Persisting it in `odom` lets A\* remember the wall and fly cleanly around it!
+   - Projects detected objects `(center_x, estimated_distance)` through camera intrinsics $f_x = \frac{W}{2 \tan(\text{HFOV}/2)}$ into ENU `odom` coordinates `(x_world, y_world)`, dropping noisy observations beyond `max_tracked_range` (`10.0 m`).
+   - Stores tracked static walls/pillars with **`8.0s` static memory** (while moving `"person"` tracks decay in `1.5s` with linear occlusion prediction).
+   - **Why bounded static memory matters:** Turning sideways makes a nearby wall leave your front camera FOV so A\* remembers it briefly, while decaying in `8.0s` avoids permanently trapping corridors from stale estimates.
 
 2. **[occupancy_manager.cpp](file:///home/vedan/autonomous_drone_ws/src/world_model_pkg/src/occupancy_manager.cpp)**
-   - Builds a **world-fixed `120x120` (`0.25m/cell`, `30m x 30m`) Log-Odds grid** updated via single-scan **hit-wins Bresenham DDA raycasting** on `/mono_scan` (dynamically erasing moving obstacles while remembering static walls behind the drone) + OpenCV `cv::distanceTransform` (`DIST_L2`) ESDF inflation:
-     - Inside `robot_radius = 0.70m` → cost `100` (lethal — protects the `0.40m` drone box & corners)
-     - From `0.70m` to `inflation_radius = 1.65m` → smooth ESDF gradient `93 → 15`
-   - Publishes shader-free 3D `CUBE_LIST` markers on `/occupancy_markers` so RViz2 renders cleanly on WSLg/Mesa without GLSL 120 `Map` shader errors.
+   - Builds a **world-fixed `120x120` (`0.25m/cell`, `30m x 30m`) Log-Odds grid** using a 60-entry `pose_history_` ring buffer (`lookup_pose(scan.header.stamp)`) so yawing never smears raycasts!
+   - Requires **multi-frame Log-Odds confirmation** (`log_odds_hit = 0.42`, `log_odds_miss = 0.45`, `log_odds_thresh = 0.80` -> `2+` consistent hits needed before turning lethal red, suppressing single-frame glitches) + OpenCV `cv::distanceTransform` (`DIST_L2`) ESDF inflation:
+     - Inside `robot_radius = 0.55m` → cost `100` (lethal — protects the `0.40m` drone frame)
+     - From `0.55m` to `inflation_radius = 1.45m` → smooth ESDF gradient `93 → 15`
+   - Publishes 3-tier shader-free `CUBE_LIST` markers on `/occupancy_markers` (Red core `frow == 0`, Coral `cost >= 95`, faint Amber `cost >= 50`) so RViz2 renders crisply on WSLg/Mesa without GLSL 120 `Map` shader errors.
 
 ---
 
 ### Package 6: `planning_pkg` — ESDF A\* & Cubic B-Spline Planning
 
 1. **[path_planner.cpp](file:///home/vedan/autonomous_drone_ws/src/planning_pkg/src/path_planner.cpp)**
-   - Runs **8-connected ESDF-weighted A\*** at `10 Hz` with inflated-start escape (`<= 7.5` cells) so the drone can always escape close corners.
+   - Runs **8-connected ESDF-weighted A\*** at `10 Hz` with inflated-start escape (`<= 6.5` cells) so the drone can always escape close corners.
    - Smooths line-of-sight vertices into a collision-checked **Uniform Cubic B-Spline** path (`los_cost_threshold = 76`, `replan_cost_threshold = 60`).
 
 2. **[behavior_manager.cpp](file:///home/vedan/autonomous_drone_ws/src/planning_pkg/src/behavior_manager.cpp)** & **[avoidance_planner.cpp](file:///home/vedan/autonomous_drone_ws/src/planning_pkg/src/avoidance_planner.cpp)**
@@ -296,10 +297,11 @@ Look at how clean switching flight stacks is: `mission_controller` never changes
 
 - **ArduPilot Version ([ardupilot_mavros_bridge.cpp](file:///home/vedan/autonomous_drone_ws/src/autopilot_bridge_pkg/src/ardupilot_mavros_bridge.cpp)):**
   - Streams `/mavros/setpoint_velocity/cmd_vel` (rotates body FLU `/cmd_vel` → world ENU) at `20 Hz` for `GUIDED` / `GUIDED_NOGPS`.
-  - Reads `/mavros/extended_state` (`landed_state == 1`) → `/land_detected`.
-  - Converts `/landing_target` offset into angular `LandingTarget` (`VISION_FIDUCIAL`) for ArduPilot precision land.
+  - Forwards `/visual_odom` → `/mavros/vision_pose/pose` (`PoseStamped` for `EK3_SRC1_POSXY=6` GPS-denied fusion) and `/mono_scan` → `/mavros/obstacle/send` (`LaserScan` -> `MAVLink OBSTACLE_DISTANCE` via `PRX1_TYPE=2`).
+  - Reads `/mavros/extended_state` (`landed_state == 1`) → `/land_detected` and converts `/landing_target` into angular `LandingTarget` (`VISION_FIDUCIAL`).
 - **PX4 Version ([px4_offboard_bridge.cpp](file:///home/vedan/autonomous_drone_ws/src/autopilot_bridge_pkg/src/px4_offboard_bridge.cpp)):**
   - Streams `OffboardControlMode` (`velocity = true`) + `TrajectorySetpoint` (converts body FLU → world ENU → PX4 NED!).
+  - When `gps_denied:=true` (`relay_visual_odom`), forwards `/visual_odom` (ENU) → `/fmu/in/vehicle_visual_odometry` (PX4 NED) for `EKF2_EV_CTRL` fusion.
   - Converts `VehicleOdometry` NED/FRD → ROS ENU `/odom`, `VehicleLandDetected` → `/land_detected`, `/landing_target` → `/fmu/in/landing_target_pose`.
 - **ESP32 ([esp32_microros.ino](file:///home/vedan/autonomous_drone_ws/firmware/esp32_microros/esp32_microros.ino)):**
   - Subscribes to `/mission_state_str` (Blue = Takeoff, Green = Fly/Hover, Yellow = Avoid/RTL, Red = Land/Failsafe, Buzzer = RPi timeout `>2s`) and `/esp32/payload_cmd` (PWM servo angle).

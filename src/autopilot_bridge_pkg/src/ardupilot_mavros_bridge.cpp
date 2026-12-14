@@ -6,12 +6,15 @@
 
 #include "rclcpp/rclcpp.hpp"
 #include "geometry_msgs/msg/point_stamped.hpp"
+#include "geometry_msgs/msg/pose_stamped.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "sensor_msgs/msg/battery_state.hpp"
 #include "sensor_msgs/msg/imu.hpp"
+#include "sensor_msgs/msg/laser_scan.hpp"
 #include "std_msgs/msg/bool.hpp"
 #include "drone_interfaces/msg/mission_state.hpp"
+#include "drone_interfaces/msg/mono_scan.hpp"
 #include "mavros_msgs/msg/extended_state.hpp"
 #include "mavros_msgs/msg/landing_target.hpp"
 #include "mavros_msgs/msg/state.hpp"
@@ -25,6 +28,7 @@ public:
   ArduPilotMavrosBridge() : Node("ardupilot_mavros_bridge") {
     this->declare_parameter("auto_arm", false);
     this->declare_parameter("gps_denied", false);
+    this->declare_parameter("relay_obstacle_scan", true);
     this->declare_parameter("cmd_timeout_sec", 0.5);
 
     auto sensor_qos = rclcpp::SensorDataQoS();
@@ -45,6 +49,35 @@ public:
     mission_state_sub_ = this->create_subscription<drone_interfaces::msg::MissionState>(
       "/mission_state", 10, [this](const drone_interfaces::msg::MissionState & msg) {
         mission_state_ = msg.state;
+      });
+
+    visual_odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
+      "/visual_odom", 10, [this](const nav_msgs::msg::Odometry & msg) {
+        if (!this->get_parameter("gps_denied").as_bool()) {
+          return;
+        }
+        geometry_msgs::msg::PoseStamped vp;
+        vp.header = msg.header;
+        vp.header.frame_id = "map";
+        vp.pose = msg.pose.pose;
+        mav_vision_pose_pub_->publish(vp);
+      });
+
+    mono_scan_sub_ = this->create_subscription<drone_interfaces::msg::MonoScan>(
+      "/mono_scan", 10, [this](const drone_interfaces::msg::MonoScan & msg) {
+        if (!this->get_parameter("relay_obstacle_scan").as_bool() || msg.ranges.empty()) {
+          return;
+        }
+        sensor_msgs::msg::LaserScan scan;
+        scan.header = msg.header;
+        scan.header.frame_id = "base_link";
+        scan.angle_min = msg.angle_min;
+        scan.angle_increment = msg.angle_increment;
+        scan.angle_max = msg.angle_min + msg.angle_increment * static_cast<float>(msg.ranges.size() - 1);
+        scan.range_min = 0.25f;
+        scan.range_max = msg.range_max;
+        scan.ranges = msg.ranges;
+        mav_obstacle_pub_->publish(scan);
       });
 
     // MAVROS -> Shared Autonomy Core inputs
@@ -93,6 +126,10 @@ public:
       "/mavros/setpoint_velocity/cmd_vel", 10);
     mav_landing_pub_ = this->create_publisher<mavros_msgs::msg::LandingTarget>(
       "/mavros/landing_target/raw", 10);
+    mav_vision_pose_pub_ = this->create_publisher<geometry_msgs::msg::PoseStamped>(
+      "/mavros/vision_pose/pose", 10);
+    mav_obstacle_pub_ = this->create_publisher<sensor_msgs::msg::LaserScan>(
+      "/mavros/obstacle/send", 10);
 
     arm_client_ = this->create_client<mavros_msgs::srv::CommandBool>("/mavros/cmd/arming");
     mode_client_ = this->create_client<mavros_msgs::srv::SetMode>("/mavros/set_mode");
@@ -174,6 +211,8 @@ private:
   rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_vel_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PointStamped>::SharedPtr landing_target_sub_;
   rclcpp::Subscription<drone_interfaces::msg::MissionState>::SharedPtr mission_state_sub_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr visual_odom_sub_;
+  rclcpp::Subscription<drone_interfaces::msg::MonoScan>::SharedPtr mono_scan_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr mav_odom_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr mav_imu_sub_;
   rclcpp::Subscription<sensor_msgs::msg::BatteryState>::SharedPtr mav_bat_sub_;
@@ -186,6 +225,8 @@ private:
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr land_detected_pub_;
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr mav_vel_pub_;
   rclcpp::Publisher<mavros_msgs::msg::LandingTarget>::SharedPtr mav_landing_pub_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr mav_vision_pose_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr mav_obstacle_pub_;
 
   rclcpp::Client<mavros_msgs::srv::CommandBool>::SharedPtr arm_client_;
   rclcpp::Client<mavros_msgs::srv::SetMode>::SharedPtr mode_client_;

@@ -7,7 +7,9 @@ SERIAL2_OPTIONS,0
 # Barometer primary altitude (no LiDAR / rangefinder installed)
 EK3_SRC1_POSZ,1
 
-# Optical flow / external nav (set EK3_SRC1_POSXY=6 & EK3_SRC1_VELXY=6 for GPS-denied indoor flight)
+# Optical flow / external nav (set VISO_TYPE,1 + EK3_SRC1_POSXY=6 & EK3_SRC1_VELXY=6 when gps_denied:=true)
+# Enable companion OBSTACLE_DISTANCE boundary via PRX1_TYPE,2
 VISO_TYPE,0
+PRX1_TYPE,2
 PLND_ENABLED,1
 PLND_TYPE,1

@@ -11,6 +11,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "geometry_msgs/msg/point_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
+#include "sensor_msgs/msg/camera_info.hpp"
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/imu.hpp"
 
@@ -30,6 +31,7 @@ public:
     aruco_detector_(cv::aruco::getPredefinedDictionary(cv::aruco::DICT_4X4_50))
   {
     this->declare_parameter("image_topic", "/camera/downward/image_raw");
+    this->declare_parameter("camera_info_topic", "/camera/downward/camera_info");
     this->declare_parameter("hfov_rad", 1.047);
     this->declare_parameter("marker_id", 0);
     this->declare_parameter("marker_size_m", 0.90);
@@ -41,6 +43,18 @@ public:
     image_sub_ = this->create_subscription<sensor_msgs::msg::Image>(
       topic, sensor_qos,
       std::bind(&DownwardVisionNode::image_callback, this, std::placeholders::_1));
+
+    cam_info_sub_ = this->create_subscription<sensor_msgs::msg::CameraInfo>(
+      this->get_parameter("camera_info_topic").as_string(), sensor_qos,
+      [this](const sensor_msgs::msg::CameraInfo & msg) {
+        if (msg.k[0] > 1.0 && msg.width > 0 && msg.height > 0) {
+          const double sx = 320.0 / static_cast<double>(msg.width);
+          const double sy = 240.0 / static_cast<double>(msg.height);
+          cam_fx_ = msg.k[0] * sx;
+          cam_fy_ = msg.k[4] * sy;
+          has_cam_info_ = true;
+        }
+      });
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
       "/odom", sensor_qos, [this](const nav_msgs::msg::Odometry & msg) {
@@ -136,8 +150,8 @@ private:
       ? this->now()
       : rclcpp::Time(msg->header.stamp);
     const double hfov = this->get_parameter("hfov_rad").as_double();
-    const double fx = gray.cols / (2.0 * std::tan(hfov * 0.5));
-    const double fy = fx;
+    const double fx = has_cam_info_ ? cam_fx_ : (gray.cols / (2.0 * std::tan(hfov * 0.5)));
+    const double fy = has_cam_info_ ? cam_fy_ : fx;
 
     detect_landing_pad(gray, stamp, fx, fy);
 
@@ -219,6 +233,7 @@ private:
   }
 
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr cam_info_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr vis_odom_pub_;
@@ -233,6 +248,9 @@ private:
   double gyro_y_ = 0.0;
   double est_x_ = 0.0;
   double est_y_ = 0.0;
+  double cam_fx_ = 277.1;
+  double cam_fy_ = 277.1;
+  bool has_cam_info_ = false;
 };
 
 int main(int argc, char * argv[]) {

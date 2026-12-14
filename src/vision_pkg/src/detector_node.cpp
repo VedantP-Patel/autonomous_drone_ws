@@ -8,10 +8,12 @@
 #include <vector>
 
 #include "cv_bridge/cv_bridge.hpp"
+#include "opencv2/calib3d.hpp"
 #include "opencv2/dnn.hpp"
 #include "opencv2/imgproc.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "nav_msgs/msg/odometry.hpp"
+#include "sensor_msgs/msg/camera_info.hpp"
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/imu.hpp"
 #include "drone_interfaces/msg/detection.hpp"
@@ -27,6 +29,7 @@ public:
   {
     this->declare_parameter("detection_fps", 10.0);
     this->declare_parameter("image_topic", "/camera/front/image_raw");
+    this->declare_parameter("camera_info_topic", "/camera/front/camera_info");
     this->declare_parameter("model_path", "");
     this->declare_parameter("depth_model_path", "");
     this->declare_parameter("depth_input_size", 192);
@@ -36,6 +39,7 @@ public:
     this->declare_parameter("min_box_height", 24);
     this->declare_parameter("gazebo_color_mode", true);
     this->declare_parameter("detect_walls", true);
+    this->declare_parameter("adaptive_floor_seam", true);
     this->declare_parameter("hfov_rad", 1.047);
     this->declare_parameter("num_scan_rays", 24);
     this->declare_parameter("max_scan_range", 8.0);
@@ -51,7 +55,7 @@ public:
         has_dnn_ = !net_.empty();
         RCLCPP_INFO(this->get_logger(), "Loaded ONNX detector model: %s", model_path.c_str());
       } catch (const std::exception & e) {
-        RCLCPP_WARN(this->get_logger(), "Failed loading ONNX (%s), using OpenCV detector", e.what());
+        RCLCPP_WARN(this->get_logger(), "Failed loading ONNX (%s), falling back", e.what());
       }
     }
 
@@ -72,9 +76,15 @@ public:
 
     auto sensor_qos = rclcpp::SensorDataQoS();
     const std::string topic = this->get_parameter("image_topic").as_string();
+    const std::string info_topic = this->get_parameter("camera_info_topic").as_string();
+
     sub_ = this->create_subscription<sensor_msgs::msg::Image>(
       topic, sensor_qos,
       std::bind(&DetectorNode::image_callback, this, std::placeholders::_1));
+
+    cam_info_sub_ = this->create_subscription<sensor_msgs::msg::CameraInfo>(
+      info_topic, sensor_qos,
+      std::bind(&DetectorNode::cam_info_callback, this, std::placeholders::_1));
 
     imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
       "/imu/data", sensor_qos, [this](const sensor_msgs::msg::Imu & msg) {
@@ -104,14 +114,45 @@ public:
     const bool gz_mode = this->get_parameter("gazebo_color_mode").as_bool();
     RCLCPP_INFO(
       this->get_logger(),
-      "DetectorNode started on %s (%s + 24-ray /mono_scan%s%s)",
+      "DetectorNode started on %s (%s + Adaptive Floor-Seam IPM + 24-ray /mono_scan%s)",
       topic.c_str(),
-      has_dnn_ ? "ONNX-DNN 320x320" : (gz_mode ? "Gazebo Multi-Cue" : "Real-World Flow/ONNX Only"),
-      has_depth_dnn_ ? " + Depth-ONNX" : "",
-      (!gz_mode && !has_dnn_ && !has_depth_dnn_) ? " [WARN: no ONNX loaded, relying on /flow_mono_scan]" : "");
+      has_dnn_ ? "ONNX-DNN 320x320" : (gz_mode ? "Gazebo + Real-Floor" : "Real-World Adaptive + Flow"),
+      has_depth_dnn_ ? " + Depth-ONNX" : "");
   }
 
 private:
+  void cam_info_callback(const sensor_msgs::msg::CameraInfo::SharedPtr msg) {
+    if (msg->k[0] <= 1.0 || msg->k[4] <= 1.0 || msg->width == 0 || msg->height == 0) {
+      return;
+    }
+    cam_fx_ = msg->k[0];
+    cam_fy_ = msg->k[4];
+    cam_cx_ = msg->k[2];
+    cam_cy_ = msg->k[5];
+    has_cam_info_ = true;
+
+    bool has_dist = false;
+    for (double d : msg->d) {
+      if (std::abs(d) > 1e-6) {
+        has_dist = true;
+        break;
+      }
+    }
+    if (has_dist && (!has_undistort_ || undist_w_ != static_cast<int>(msg->width) || undist_h_ != static_cast<int>(msg->height))) {
+      cv::Mat K = (cv::Mat_<double>(3, 3) << msg->k[0], 0.0, msg->k[2], 0.0, msg->k[4], msg->k[5], 0.0, 0.0, 1.0);
+      cv::Mat D(1, static_cast<int>(msg->d.size()), CV_64F);
+      for (size_t i = 0; i < msg->d.size(); ++i) {
+        D.at<double>(0, static_cast<int>(i)) = msg->d[i];
+      }
+      cv::initUndistortRectifyMap(
+        K, D, cv::Mat(), K, cv::Size(static_cast<int>(msg->width), static_cast<int>(msg->height)),
+        CV_16SC2, map1_, map2_);
+      undist_w_ = static_cast<int>(msg->width);
+      undist_h_ = static_cast<int>(msg->height);
+      has_undistort_ = true;
+    }
+  }
+
   void detect_color_contours(
     const cv::Mat & hsv,
     const std::string & label,
@@ -160,7 +201,7 @@ private:
     const builtin_interfaces::msg::Time & stamp,
     drone_interfaces::msg::Detections & out)
   {
-    // Segment shaded & sunlit Part2.STL walls (S>=6 rejects S=0 sky V=218; notch flat sunlit floor V=156..172 below horizon)
+    // Segment shaded & sunlit Part2.STL walls (S>=6 rejects S=0 sky V=218; notch flat floor below horizon)
     cv::Mat mask, floor_notch;
     cv::inRange(hsv, cv::Scalar(0, 6, 28), cv::Scalar(180, 78, 204), mask);
     if (horizon_y + 10 < mask.rows) {
@@ -179,8 +220,7 @@ private:
         continue;
       }
       const cv::Rect box = cv::boundingRect(contour);
-      // Must rise well above horizon and cross below horizon to filter out pure floor/ceiling patches
-      if (box.y >= horizon_y - 20 || (box.y + box.height) <= horizon_y + 10 || box.height < 70) {
+      if (box.y >= horizon_y - 20 || (box.y + box.height) <= horizon_y + 22 || box.height < 80) {
         continue;
       }
 
@@ -195,7 +235,9 @@ private:
         const cv::Rect col_box = cv::boundingRect(pts);
         const int abs_top = box.y + col_box.y;
         const int abs_bot = abs_top + col_box.height;
-        if (col_box.height < 75 || abs_top >= horizon_y - 15 || abs_bot <= horizon_y + 10) {
+        const bool full_span = (abs_top <= 8 && abs_bot >= hsv.rows - 8);
+        // Drop distant horizon-grazing ridges (abs_bot <= horizon_y + 22) that hallucinate near walls
+        if (!full_span && (col_box.height < 80 || abs_top >= horizon_y - 15 || abs_bot <= horizon_y + 22)) {
           continue;
         }
 
@@ -208,6 +250,100 @@ private:
         det.height = col_box.height;
         det.center_x = static_cast<float>(det.x + det.width * 0.5f);
         det.center_y = static_cast<float>(det.y + det.height * 0.5f);
+        det.stamp = stamp;
+        out.detections.push_back(det);
+      }
+    }
+  }
+
+  // Color-agnostic real-world floor-seam detector (works on carpet, grass, tile, drywall, concrete, STL)
+  void detect_floor_seam_obstacles(
+    const cv::Mat & hsv,
+    int horizon_y,
+    const builtin_interfaces::msg::Time & stamp,
+    drone_interfaces::msg::Detections & out)
+  {
+    if (!has_odom_ || drone_z_ <= 0.45 || hsv.rows < 120) {
+      return;
+    }
+
+    // 1. Sample bottom corridor floor patch [0.80H..0.95H, 0.25W..0.75W]
+    const int r0 = static_cast<int>(hsv.rows * 0.80);
+    const int r1 = static_cast<int>(hsv.rows * 0.95);
+    const int c0 = static_cast<int>(hsv.cols * 0.25);
+    const int c1 = static_cast<int>(hsv.cols * 0.75);
+    std::vector<int> fs, fv;
+    fs.reserve(300);
+    fv.reserve(300);
+    for (int r = r0; r < r1; r += 4) {
+      const cv::Vec3b * row = hsv.ptr<cv::Vec3b>(r);
+      for (int c = c0; c < c1; c += 6) {
+        fs.push_back(row[c][1]);
+        fv.push_back(row[c][2]);
+      }
+    }
+    if (fs.size() < 40) {
+      return;
+    }
+    std::nth_element(fs.begin(), fs.begin() + fs.size() / 2, fs.end());
+    std::nth_element(fv.begin(), fv.begin() + fv.size() / 2, fv.end());
+    const int floor_s = fs[fs.size() / 2];
+    const int floor_v = fv[fv.size() / 2];
+
+    std::vector<int> v_devs;
+    v_devs.reserve(fv.size());
+    for (int v : fv) {
+      v_devs.push_back(std::abs(v - floor_v));
+    }
+    std::nth_element(v_devs.begin(), v_devs.begin() + v_devs.size() / 2, v_devs.end());
+    const int v_mad = v_devs[v_devs.size() / 2];
+    if (v_mad > 28) {
+      return;  // Floor strip occluded/cluttered; skip adaptive segmentation this frame
+    }
+
+    // 2. Flag vertical non-floor / non-sky structure columns crossing horizon down to floor seam
+    const int dv_thresh = std::max(30, 3 * v_mad + 12);
+    const int min_bot = std::min(hsv.rows - 2, horizon_y + 24);
+    const int max_top = std::max(2, horizon_y - 18);
+    constexpr int slice_w = 40;
+
+    for (int sx = 0; sx + slice_w <= hsv.cols; sx += slice_w) {
+      const int sample_x = sx + slice_w / 2;
+      int above_non_sky = 0;
+      int first_top = -1;
+      int last_obstacle_y = -1;
+
+      for (int y = 8; y < hsv.rows - 4; y += 3) {
+        const cv::Vec3b px = hsv.at<cv::Vec3b>(y, sample_x);
+        const int s = px[1];
+        const int v = px[2];
+        const bool is_sky = (v >= 205 && s <= 8);
+        const bool matches_floor = (std::abs(v - floor_v) <= dv_thresh) && (std::abs(s - floor_s) <= 38);
+
+        if (y < max_top && !is_sky && !matches_floor) {
+          above_non_sky++;
+          if (first_top < 0) first_top = y;
+          last_obstacle_y = y;
+        } else if (y >= max_top && !is_sky && !matches_floor) {
+          if (first_top >= 0) {
+            last_obstacle_y = y;
+          }
+        }
+      }
+
+      if (first_top >= 0 && above_non_sky >= 6 && last_obstacle_y >= min_bot) {
+        const int box_h = last_obstacle_y - first_top;
+        if (box_h < 70) continue;
+
+        drone_interfaces::msg::Detection det;
+        det.label = "wall";
+        det.confidence = 0.78f;
+        det.x = sx;
+        det.y = first_top;
+        det.width = slice_w;
+        det.height = box_h;
+        det.center_x = static_cast<float>(sx + slice_w * 0.5f);
+        det.center_y = static_cast<float>(first_top + box_h * 0.5f);
         det.stamp = stamp;
         out.detections.push_back(det);
       }
@@ -289,6 +425,8 @@ private:
     int horizon_y,
     double fx,
     double fy,
+    double cx,
+    double cy,
     const builtin_interfaces::msg::Time & stamp)
   {
     const double hfov = this->get_parameter("hfov_rad").as_double();
@@ -296,10 +434,7 @@ private:
     const double max_range = this->get_parameter("max_scan_range").as_double();
     const double angle_min = -hfov * 0.5;
     const double angle_inc = hfov / static_cast<double>(num_rays);
-    const double cx = bgr.cols * 0.5;
-    const double cy = bgr.rows * 0.5;
 
-    // Check image has real scene contrast before clearing free-space rays
     cv::Mat gray_tmp;
     cv::cvtColor(bgr, gray_tmp, cv::COLOR_BGR2GRAY);
     cv::Scalar mean_px, std_px;
@@ -315,24 +450,46 @@ private:
     scan.ranges.assign(static_cast<size_t>(num_rays), static_cast<float>(max_range));
     scan.valid.assign(static_cast<size_t>(num_rays), scene_active);
 
-    // 1) Project semantic + wall detections into horizontal scan bins using ground-plane + pinhole depth
+    // 1) Project semantic + wall detections into 24 rays using exact floor-contact IPM for walls
     for (const auto & det : detections.detections) {
       if (det.height <= 0 || det.width <= 0) continue;
 
-      const double k = (det.label == "wall") ? 700.0 : ((det.label == "pillar") ? 1040.0 : 500.0);
-      double est_range = (det.label == "wall" && det.height >= 440)
-        ? std::clamp(700.0 / (static_cast<double>(det.height) * 1.45), 0.45, 1.15)
-        : std::max(0.35, k / static_cast<double>(det.height));
-
+      double est_range = max_range;
       const double y_bot = static_cast<double>(det.y + det.height);
-      if (has_odom_ && drone_z_ > 0.45 && y_bot > horizon_y + 12 && y_bot < bgr.rows - 8) {
-        const double depress = pitch_rad_ + std::atan((y_bot - cy) / fy);
-        if (depress > 0.08) {
-          const double ground_d = std::clamp(drone_z_ / std::tan(depress), 0.35, max_range);
-          est_range = std::min(est_range, 0.5 * est_range + 0.5 * ground_d);
+
+      if (det.label == "wall") {
+        if (det.y <= 8 && y_bot >= bgr.rows - 8) {
+          est_range = 0.85;
+        } else if (has_odom_ && drone_z_ > 0.45) {
+          if (y_bot <= horizon_y + 24) {
+            continue;  // Distant background wall (>12m); keep ray open to clear corridor
+          }
+          const double depress = pitch_rad_ + std::atan((y_bot - cy) / fy);
+          if (depress <= 0.055) {
+            continue;
+          }
+          est_range = drone_z_ / std::tan(depress);
+          if (est_range >= max_range - 0.15) {
+            continue;
+          }
+        } else {
+          est_range = 700.0 / static_cast<double>(det.height);
+        }
+      } else {
+        const double k = (det.label == "pillar") ? 1040.0 : 500.0;
+        est_range = std::max(0.35, k / static_cast<double>(det.height));
+        if (has_odom_ && drone_z_ > 0.45 && y_bot > horizon_y + 20 && y_bot < bgr.rows - 8) {
+          const double depress = pitch_rad_ + std::atan((y_bot - cy) / fy);
+          if (depress > 0.08) {
+            const double ground_d = std::clamp(drone_z_ / std::tan(depress), 0.35, max_range);
+            est_range = 0.5 * est_range + 0.5 * ground_d;
+          }
         }
       }
 
+      if (est_range >= max_range - 0.15) {
+        continue;
+      }
       const double left_az = std::atan((cx - static_cast<double>(det.x)) / fx);
       const double right_az = std::atan((cx - static_cast<double>(det.x + det.width)) / fx);
       const int k_min = std::clamp(static_cast<int>(std::floor((right_az - angle_min) / angle_inc)), 0, num_rays - 1);
@@ -345,7 +502,7 @@ private:
       }
     }
 
-    // 2) Fuse optical-flow motion stereo rays (catches non-colored/textured real walls)
+    // 2) Fuse optical-flow motion stereo rays (real-world texture fallback)
     const rclcpp::Time now = this->now();
     if (latest_flow_scan_ && (now - last_flow_scan_time_).seconds() < 0.6 &&
         static_cast<int>(latest_flow_scan_->ranges.size()) == num_rays)
@@ -424,23 +581,32 @@ private:
       return;
     }
 
+    cv::Mat frame = cv_ptr->image;
+    if (has_undistort_ && frame.cols == undist_w_ && frame.rows == undist_h_) {
+      cv::Mat undist;
+      cv::remap(frame, undist, map1_, map2_, cv::INTER_LINEAR);
+      frame = undist;
+    }
+
     const auto stamp = (msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0)
       ? rclcpp::Time(now).operator builtin_interfaces::msg::Time()
       : msg->header.stamp;
 
     const double hfov = this->get_parameter("hfov_rad").as_double();
-    const double fx = cv_ptr->image.cols / (2.0 * std::tan(hfov * 0.5));
-    const double fy = fx;
+    const double fx = has_cam_info_ ? cam_fx_ : (frame.cols / (2.0 * std::tan(hfov * 0.5)));
+    const double fy = has_cam_info_ ? cam_fy_ : fx;
+    const double cx = has_cam_info_ ? cam_cx_ : (frame.cols * 0.5);
+    const double cy = has_cam_info_ ? cam_cy_ : (frame.rows * 0.5);
     const int horizon_y = std::clamp(
-      static_cast<int>(std::round(cv_ptr->image.rows * 0.5 - fy * std::tan(pitch_rad_))),
-      40, std::max(41, cv_ptr->image.rows - 40));
+      static_cast<int>(std::round(cy - fy * std::tan(pitch_rad_))),
+      40, std::max(41, frame.rows - 40));
 
     drone_interfaces::msg::Detections detections_msg;
     if (has_dnn_) {
-      run_yolo_onnx(cv_ptr->image, this->get_parameter("confidence_threshold").as_double(), stamp, detections_msg);
+      run_yolo_onnx(frame, this->get_parameter("confidence_threshold").as_double(), stamp, detections_msg);
     } else if (this->get_parameter("gazebo_color_mode").as_bool()) {
       cv::Mat hsv;
-      cv::cvtColor(cv_ptr->image, hsv, cv::COLOR_BGR2HSV);
+      cv::cvtColor(frame, hsv, cv::COLOR_BGR2HSV);
       const double min_area = this->get_parameter("min_contour_area").as_double();
       detect_color_contours(
         hsv, "person", cv::Scalar(16, 110, 90), cv::Scalar(34, 255, 255),
@@ -457,6 +623,10 @@ private:
       if (this->get_parameter("detect_walls").as_bool()) {
         detect_cad_walls(hsv, horizon_y, stamp, detections_msg);
       }
+    } else if (this->get_parameter("adaptive_floor_seam").as_bool()) {
+      cv::Mat hsv;
+      cv::cvtColor(frame, hsv, cv::COLOR_BGR2HSV);
+      detect_floor_seam_obstacles(hsv, horizon_y, stamp, detections_msg);
     }
 
     int32_t next_id = 1;
@@ -464,10 +634,11 @@ private:
       det.id = next_id++;
     }
     pub_->publish(detections_msg);
-    publish_mono_scan(cv_ptr->image, detections_msg, horizon_y, fx, fy, stamp);
+    publish_mono_scan(frame, detections_msg, horizon_y, fx, fy, cx, cy, stamp);
   }
 
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr sub_;
+  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr cam_info_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<drone_interfaces::msg::MonoScan>::SharedPtr flow_scan_sub_;
@@ -479,6 +650,11 @@ private:
   rclcpp::Time last_flow_scan_time_;
   cv::dnn::Net net_;
   cv::dnn::Net depth_net_;
+  cv::Mat map1_, map2_;
+  int undist_w_ = 0, undist_h_ = 0;
+  bool has_undistort_ = false;
+  bool has_cam_info_ = false;
+  double cam_fx_ = 554.3, cam_fy_ = 554.3, cam_cx_ = 320.0, cam_cy_ = 240.0;
   bool has_dnn_ = false;
   bool has_depth_dnn_ = false;
   bool has_imu_ = false;

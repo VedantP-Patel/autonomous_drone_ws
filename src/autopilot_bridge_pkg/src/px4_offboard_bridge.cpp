@@ -30,6 +30,7 @@ class Px4OffboardBridge : public rclcpp::Node {
 public:
   Px4OffboardBridge() : Node("px4_offboard_bridge") {
     this->declare_parameter("auto_arm", false);
+    this->declare_parameter("relay_visual_odom", false);
     this->declare_parameter("cmd_timeout_sec", 0.5);
 
     auto px4_qos = rclcpp::SensorDataQoS();
@@ -91,6 +92,30 @@ public:
         land_detected_pub_->publish(landed);
       });
 
+    visual_odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
+      "/visual_odom", 10, [this](const nav_msgs::msg::Odometry & msg) {
+        if (!this->get_parameter("relay_visual_odom").as_bool()) {
+          return;
+        }
+        px4_msgs::msg::VehicleOdometry vo{};
+        vo.timestamp = now_us();
+        vo.timestamp_sample = vo.timestamp;
+        vo.pose_frame = px4_msgs::msg::VehicleOdometry::POSE_FRAME_NED;
+        // ROS ENU -> PX4 NED
+        vo.position = {
+          static_cast<float>(msg.pose.pose.position.y),
+          static_cast<float>(msg.pose.pose.position.x),
+          static_cast<float>(-msg.pose.pose.position.z)
+        };
+        vo.velocity_frame = px4_msgs::msg::VehicleOdometry::VELOCITY_FRAME_NED;
+        vo.velocity = {
+          static_cast<float>(msg.twist.twist.linear.y),
+          static_cast<float>(msg.twist.twist.linear.x),
+          static_cast<float>(-msg.twist.twist.linear.z)
+        };
+        px4_vio_pub_->publish(vo);
+      });
+
     odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>("/odom", 10);
     bat_pub_ = this->create_publisher<sensor_msgs::msg::BatteryState>("/battery", 10);
     land_detected_pub_ = this->create_publisher<std_msgs::msg::Bool>("/land_detected", 10);
@@ -103,6 +128,8 @@ public:
       "/fmu/in/vehicle_command", 10);
     landing_target_pub_ = this->create_publisher<px4_msgs::msg::LandingTargetPose>(
       "/fmu/in/landing_target_pose", 10);
+    px4_vio_pub_ = this->create_publisher<px4_msgs::msg::VehicleOdometry>(
+      "/fmu/in/vehicle_visual_odometry", 10);
 
     // 20 Hz offboard heartbeat (>2 Hz required by PX4 failsafe)
     timer_ = this->create_timer(50ms, std::bind(&Px4OffboardBridge::step, this));
@@ -198,6 +225,7 @@ private:
   rclcpp::Subscription<px4_msgs::msg::VehicleOdometry>::SharedPtr px4_odom_sub_;
   rclcpp::Subscription<px4_msgs::msg::BatteryStatus>::SharedPtr px4_bat_sub_;
   rclcpp::Subscription<px4_msgs::msg::VehicleLandDetected>::SharedPtr px4_land_sub_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr visual_odom_sub_;
 
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_;
   rclcpp::Publisher<sensor_msgs::msg::BatteryState>::SharedPtr bat_pub_;
@@ -206,6 +234,7 @@ private:
   rclcpp::Publisher<px4_msgs::msg::TrajectorySetpoint>::SharedPtr traj_pub_;
   rclcpp::Publisher<px4_msgs::msg::VehicleCommand>::SharedPtr veh_cmd_pub_;
   rclcpp::Publisher<px4_msgs::msg::LandingTargetPose>::SharedPtr landing_target_pub_;
+  rclcpp::Publisher<px4_msgs::msg::VehicleOdometry>::SharedPtr px4_vio_pub_;
 
   rclcpp::TimerBase::SharedPtr timer_;
   geometry_msgs::msg::TwistStamped last_cmd_{};
