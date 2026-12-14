@@ -73,6 +73,7 @@ public:
     last_flow_time_(0, 0, RCL_ROS_TIME),
     last_landing_target_time_(0, 0, RCL_ROS_TIME),
     last_odom_time_(0, 0, RCL_ROS_TIME),
+    last_progress_time_(0, 0, RCL_ROS_TIME),
     state_(MissionState::TAKEOFF),
     resume_state_(MissionState::TAKEOFF)
   {
@@ -400,10 +401,33 @@ private:
       }
     }
 
+    const bool path_fresh = has_path_ && latest_path_ && !latest_path_->poses.empty() &&
+      (this->now() - last_path_time_).seconds() < 1.5;
     const bool flow_fresh = has_flow_ && (this->now() - last_flow_time_).seconds() < 0.8;
-    const bool flow_urgent = flow_fresh && latest_flow_.obstacle_looming && latest_flow_.center_ttc < 1.8f;
+    const bool flow_urgent = flow_fresh && latest_flow_.obstacle_looming && latest_flow_.center_ttc < 1.2f;
+
+    // Detect physical stall while trying to fly so drone never stays pressed against a wall/pillar
+    bool stalled = false;
+    if (state_ == MissionState::FLY_TO_WAYPOINT || state_ == MissionState::RETURN_HOME) {
+      if (!has_progress_anchor_) {
+        progress_x_ = current_x_;
+        progress_y_ = current_y_;
+        last_progress_time_ = this->now();
+        has_progress_anchor_ = true;
+      } else if (std::hypot(current_x_ - progress_x_, current_y_ - progress_y_) > 0.25) {
+        progress_x_ = current_x_;
+        progress_y_ = current_y_;
+        last_progress_time_ = this->now();
+      } else if ((this->now() - last_progress_time_).seconds() > 1.5) {
+        stalled = true;
+      }
+    } else {
+      has_progress_anchor_ = false;
+    }
+
+    const bool emergency_avoid = flow_urgent || stalled || ((obstacle_detected_ || collision_warning_) && !path_fresh);
     const bool avoid_cooldown_ok = !has_avoided_ || (this->now() - last_avoid_time_).seconds() > 3.5;
-    if ((obstacle_detected_ || collision_warning_ || flow_urgent) &&
+    if (emergency_avoid &&
         state_ != MissionState::TAKEOFF &&
         state_ != MissionState::LAND &&
         state_ != MissionState::RETURN_HOME &&
@@ -411,18 +435,19 @@ private:
         avoid_cooldown_ok)
     {
       resume_state_ = state_;
-      const double ox = avoidance_offset_.x;
+      const double ox = stalled ? -1.0 : avoidance_offset_.x;
       double oy = avoidance_offset_.y;
       if (oy == 0.0 && avoidance_offset_.z == 0.0) {
-        oy = (has_flow_ && latest_flow_.steer_bias >= 0.0f) ? 3.0 : -3.0;
+        oy = (flow_fresh && latest_flow_.steer_bias >= 0.0f) ? 3.0 : -3.0;
       }
       const double oz = avoidance_offset_.z;
       const double cos_y = std::cos(current_yaw_);
       const double sin_y = std::sin(current_yaw_);
       avoid_target_.x = current_x_ + (ox * cos_y - oy * sin_y);
       avoid_target_.y = current_y_ + (ox * sin_y + oy * cos_y);
-      avoid_target_.z = std::max(1.0, current_z_ + oz);
+      avoid_target_.z = std::clamp(current_z_ + oz, 1.5, 3.0);
       has_avoid_target_ = true;
+      has_progress_anchor_ = false;
       set_state(MissionState::AVOID_OBSTACLE);
     }
 
@@ -561,6 +586,7 @@ private:
   rclcpp::Time last_flow_time_;
   rclcpp::Time last_landing_target_time_;
   rclcpp::Time last_odom_time_;
+  rclcpp::Time last_progress_time_;
 
   MissionState state_;
   MissionState resume_state_;
@@ -582,6 +608,7 @@ private:
   size_t current_wp_idx_ = 0;
 
   double current_x_ = 0.0, current_y_ = 0.0, current_z_ = 0.0, current_yaw_ = 0.0;
+  double progress_x_ = 0.0, progress_y_ = 0.0;
   FailsafeLevel failsafe_level_ = FailsafeLevel::NONE;
 
   bool failsafe_land_ = false;
@@ -594,6 +621,7 @@ private:
   bool has_path_ = false;
   bool has_flow_ = false;
   bool has_landing_target_ = false;
+  bool has_progress_anchor_ = false;
   bool fcu_land_detected_ = false;
 };
 

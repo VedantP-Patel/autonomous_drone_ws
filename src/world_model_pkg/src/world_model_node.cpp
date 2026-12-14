@@ -33,7 +33,8 @@ class WorldModelNode : public rclcpp::Node {
 public:
   WorldModelNode() : Node("world_model_node") {
     this->declare_parameter("memory_timeout", 2.0);
-    this->declare_parameter("static_memory_timeout", 15.0);
+    this->declare_parameter("static_memory_timeout", 6.0);
+    this->declare_parameter("static_dedup_radius", 0.85);
     this->declare_parameter("image_width", 640.0);
     this->declare_parameter("hfov_rad", 1.047);
 
@@ -89,9 +90,23 @@ private:
       const double x_world = drone_x_ + dist * cos_y - lateral_offset * sin_y;
       const double y_world = drone_y_ + dist * sin_y + lateral_offset * cos_y;
 
+      const bool is_static = is_static_label(obj.label);
+      int32_t target_id = obj.track_id;
+      if (is_static) {
+        const double dedup_r = this->get_parameter("static_dedup_radius").as_double();
+        for (const auto & kv : memory_) {
+          if (kv.second.is_static &&
+              std::hypot(kv.second.x_world - x_world, kv.second.y_world - y_world) <= dedup_r)
+          {
+            target_id = kv.first;
+            break;
+          }
+        }
+      }
+
       double vx_world = 0.0;
       double vy_world = 0.0;
-      auto it = memory_.find(obj.track_id);
+      auto it = memory_.find(target_id);
       if (it != memory_.end()) {
         const double dt = (now - it->second.last_seen).seconds();
         if (dt > 0.02 && dt < 1.5) {
@@ -105,16 +120,16 @@ private:
         }
       }
 
-      memory_[obj.track_id] = {
-        obj.track_id,
+      memory_[target_id] = {
+        target_id,
         obj.label,
-        x_world,
-        y_world,
+        is_static && it != memory_.end() ? (0.3 * x_world + 0.7 * it->second.x_world) : x_world,
+        is_static && it != memory_.end() ? (0.3 * y_world + 0.7 * it->second.y_world) : y_world,
         dist,
-        vx_world,
-        vy_world,
+        is_static ? 0.0 : vx_world,
+        is_static ? 0.0 : vy_world,
         obj.threat_score,
-        is_static_label(obj.label),
+        is_static,
         now,
         now
       };

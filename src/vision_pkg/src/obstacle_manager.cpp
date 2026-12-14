@@ -22,8 +22,10 @@ public:
   ObstacleManager() : Node("obstacle_manager") {
     this->declare_parameter("min_confidence", 0.5);
     this->declare_parameter("min_track_hits", 2);
-    this->declare_parameter("max_obstacle_distance", 2.5);
+    this->declare_parameter("max_obstacle_distance", 2.2);
     this->declare_parameter("track_clear_timeout", 0.5);
+    this->declare_parameter("image_center_x", 320.0);
+    this->declare_parameter("front_half_width_px", 170.0);
 
     tracked_sub_ = this->create_subscription<drone_interfaces::msg::TrackedObjects>(
       "/tracked_objects_enriched", 10,
@@ -49,6 +51,8 @@ private:
     const double min_confidence = this->get_parameter("min_confidence").as_double();
     const int min_track_hits = this->get_parameter("min_track_hits").as_int();
     const double max_dist = this->get_parameter("max_obstacle_distance").as_double();
+    const double img_cx = this->get_parameter("image_center_x").as_double();
+    const double front_hw = this->get_parameter("front_half_width_px").as_double();
     const auto now = this->now();
 
     for (const auto & obj : msg->objects) {
@@ -59,6 +63,9 @@ private:
           obj.estimated_distance <= 0.0f ||
           obj.estimated_distance > max_dist)
       {
+        continue;
+      }
+      if (obj.center_x > 0.0f && std::abs(obj.center_x - img_cx) > front_hw) {
         continue;
       }
       if (!is_supported_label(obj.label)) {

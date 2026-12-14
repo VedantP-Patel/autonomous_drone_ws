@@ -69,7 +69,7 @@ class SimTestHarness(Node):
         self.create_subscription(String, '/behavior_command', self._cb_behavior, 10)
         self.create_subscription(TwistStamped, '/cmd_vel', self._cb_cmd, 10)
         self.create_subscription(Odometry, '/odom', self._cb_odom, 10)
-        self.create_subscription(Imu, '/imu/data', self._cb_imu, 10)
+        self.create_subscription(Imu, '/imu/data', self._cb_imu, sensor_qos)
         self.create_subscription(Clock, '/clock', self._cb_clock, 10)
         self.create_subscription(Image, '/camera/front/image_raw', self._cb_front_img, sensor_qos)
         self.create_subscription(Image, '/camera/downward/image_raw', self._cb_down_img, sensor_qos)
@@ -367,19 +367,25 @@ def run_suite() -> int:
         subprocess.Popen(
             [
                 'ros2', 'run', 'ros_gz_bridge', 'parameter_bridge',
-                '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock',
+                '/world/mars_arena/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock',
                 '/odom@nav_msgs/msg/Odometry[gz.msgs.Odometry',
                 '/imu/data@sensor_msgs/msg/Imu[gz.msgs.IMU',
                 '/gz_cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist',
                 '/camera/front/image_raw@sensor_msgs/msg/Image[gz.msgs.Image',
                 '/camera/downward/image_raw@sensor_msgs/msg/Image[gz.msgs.Image',
+                '--ros-args', '-r', '/world/mars_arena/clock:=/clock',
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         ),
     ]
     try:
-        spin_for(node, 4.5)
+        for _ in range(40):
+            if (node.last_clock is not None and node.last_odom is not None and
+                node.last_imu is not None and node.last_front_img is not None and
+                node.last_down_img is not None):
+                break
+            spin_for(node, 0.2)
         check('Test 7a: Gazebo Sim /clock & /odom bridged', node.last_clock is not None and node.last_odom is not None)
         check('Test 7b: Gazebo Sim /imu/data bridged', node.last_imu is not None)
         check(

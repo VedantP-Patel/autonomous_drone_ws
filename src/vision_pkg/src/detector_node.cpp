@@ -22,7 +22,10 @@ public:
     this->declare_parameter("image_topic", "/camera/front/image_raw");
     this->declare_parameter("model_path", "");
     this->declare_parameter("confidence_threshold", 0.45);
-    this->declare_parameter("min_contour_area", 450.0);
+    this->declare_parameter("min_contour_area", 600.0);
+    this->declare_parameter("min_box_width", 12);
+    this->declare_parameter("min_box_height", 28);
+    this->declare_parameter("detect_walls", true);
 
     const std::string model_path = this->get_parameter("model_path").as_string();
     if (!model_path.empty() && std::filesystem::exists(model_path) &&
@@ -76,6 +79,11 @@ private:
         continue;
       }
       const cv::Rect box = cv::boundingRect(contour);
+      if (box.width < this->get_parameter("min_box_width").as_int() ||
+          box.height < this->get_parameter("min_box_height").as_int())
+      {
+        continue;
+      }
       drone_interfaces::msg::Detection det;
       det.label = label;
       det.confidence = conf;
@@ -87,6 +95,58 @@ private:
       det.center_y = static_cast<float>(box.y + box.height * 0.5f);
       det.stamp = stamp;
       out.detections.push_back(det);
+    }
+  }
+
+  void detect_cad_walls(
+    const cv::Mat & bgr,
+    const builtin_interfaces::msg::Time & stamp,
+    drone_interfaces::msg::Detections & out)
+  {
+    // Segment neutral-grey shaded CAD walls crossing the horizon line
+    cv::Mat hsv, mask;
+    cv::cvtColor(bgr, hsv, cv::COLOR_BGR2HSV);
+    cv::inRange(hsv, cv::Scalar(0, 0, 45), cv::Scalar(180, 68, 152), mask);
+    cv::morphologyEx(mask, mask, cv::MORPH_CLOSE, cv::Mat(), cv::Point(-1, -1), 2);
+
+    std::vector<std::vector<cv::Point>> contours;
+    cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    const int horizon_y = bgr.rows / 2;
+
+    for (const auto & contour : contours) {
+      if (cv::contourArea(contour) < 2000.0) {
+        continue;
+      }
+      const cv::Rect box = cv::boundingRect(contour);
+      // Must rise above and extend across horizon to filter out floor/sky
+      if (box.y >= horizon_y - 10 || (box.y + box.height) <= horizon_y + 10 || box.height < 70) {
+        continue;
+      }
+      // Split wide walls into vertical slices so world_model maps the full wall width
+      const int slice_w = 80;
+      for (int sx = box.x; sx < box.x + box.width; sx += slice_w) {
+        const int w = std::min(slice_w, (box.x + box.width) - sx);
+        if (w < 20) continue;
+        // Measure actual foreground column height inside this horizontal slice
+        cv::Mat col_roi = mask(cv::Rect(sx, box.y, w, box.height));
+        std::vector<cv::Point> pts;
+        cv::findNonZero(col_roi, pts);
+        if (pts.size() < 800) continue;
+        const cv::Rect col_box = cv::boundingRect(pts);
+        if (col_box.height < 80) continue;
+
+        drone_interfaces::msg::Detection det;
+        det.label = "wall";
+        det.confidence = 0.85f;
+        det.x = sx + col_box.x;
+        det.y = box.y + col_box.y;
+        det.width = col_box.width;
+        det.height = col_box.height;
+        det.center_x = static_cast<float>(det.x + det.width * 0.5f);
+        det.center_y = static_cast<float>(det.y + det.height * 0.5f);
+        det.stamp = stamp;
+        out.detections.push_back(det);
+      }
     }
   }
 
@@ -201,6 +261,9 @@ private:
       detect_color_contours(
         cv_ptr->image, "pillar", cv::Scalar(40, 90, 70), cv::Scalar(82, 255, 255),
         min_area, 0.85f, stamp, detections_msg);
+      if (this->get_parameter("detect_walls").as_bool()) {
+        detect_cad_walls(cv_ptr->image, stamp, detections_msg);
+      }
     }
 
     int32_t next_id = 1;

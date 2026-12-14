@@ -17,7 +17,8 @@ public:
   DistanceFusionNode() : Node("distance_fusion_node") {
     // 500.0 gives: 250 px -> 2.0 m, 50 px -> 10.0 m (person ~1.7m * fy ~295..415)
     this->declare_parameter("distance_k", 500.0);
-    this->declare_parameter("pillar_k", 750.0);
+    this->declare_parameter("pillar_k", 1040.0);
+    this->declare_parameter("wall_k", 700.0);
     this->declare_parameter("min_distance", 0.2);
     this->declare_parameter("velocity_scale", 0.004);
 
@@ -35,6 +36,7 @@ private:
   void tracked_callback(const drone_interfaces::msg::TrackedObjects::SharedPtr msg) {
     const double distance_k = this->get_parameter("distance_k").as_double();
     const double pillar_k = this->get_parameter("pillar_k").as_double();
+    const double wall_k = this->get_parameter("wall_k").as_double();
     const double min_distance = this->get_parameter("min_distance").as_double();
     const double velocity_scale = this->get_parameter("velocity_scale").as_double();
     const auto now = this->now();
@@ -43,9 +45,14 @@ private:
 
     for (auto & obj : out_msg.objects) {
       double distance = 999.0;
-      const double k = (obj.label == "pillar") ? pillar_k : distance_k;
+      const double k = (obj.label == "wall") ? wall_k : ((obj.label == "pillar") ? pillar_k : distance_k);
       if (obj.height > 0) {
-        distance = std::max(min_distance, k / static_cast<double>(obj.height));
+        if (obj.label == "wall" && obj.height >= 440) {
+          // Wall fills full vertical camera FOV: clamp close so A* inflates right at the wall face
+          distance = 1.4;
+        } else {
+          distance = std::max(min_distance, k / static_cast<double>(obj.height));
+        }
       }
 
       // Include both closing bbox expansion and static close proximity in threat_score

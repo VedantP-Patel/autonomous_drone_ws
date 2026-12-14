@@ -17,7 +17,7 @@ public:
   OccupancyManager() : Node("occupancy_manager") {
     this->declare_parameter("grid_size", 120);
     this->declare_parameter("resolution", 0.25);
-    this->declare_parameter("robot_radius", 0.45);
+    this->declare_parameter("robot_radius", 0.55);
     this->declare_parameter("inflation_radius", 1.15);
     this->declare_parameter("high_threat_threshold", 0.5);
 
