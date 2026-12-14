@@ -7,6 +7,7 @@ endif()
 
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(OpenCV REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(drone_interfaces REQUIRED)
 
@@ -20,6 +21,7 @@ target_link_libraries(world_model_node PUBLIC
 add_executable(occupancy_manager src/occupancy_manager.cpp)
 target_link_libraries(occupancy_manager PUBLIC
   rclcpp::rclcpp
+  ${OpenCV_LIBRARIES}
   ${nav_msgs_TARGETS}
   ${drone_interfaces_TARGETS}
 )

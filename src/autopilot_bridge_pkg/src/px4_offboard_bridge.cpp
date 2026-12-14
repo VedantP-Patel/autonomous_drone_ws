@@ -163,17 +163,19 @@ private:
       // Body FLU -> ENU -> PX4 NED
       const double cos_y = std::cos(enu_yaw_);
       const double sin_y = std::sin(enu_yaw_);
-      const double bx = last_cmd_.twist.linear.x;
-      const double by = last_cmd_.twist.linear.y;
+      const double bx = std::isfinite(last_cmd_.twist.linear.x) ? last_cmd_.twist.linear.x : 0.0;
+      const double by = std::isfinite(last_cmd_.twist.linear.y) ? last_cmd_.twist.linear.y : 0.0;
+      const double bz = std::isfinite(last_cmd_.twist.linear.z) ? last_cmd_.twist.linear.z : 0.0;
+      const double wz = std::isfinite(last_cmd_.twist.angular.z) ? last_cmd_.twist.angular.z : 0.0;
       const double vx_enu = bx * cos_y - by * sin_y;
       const double vy_enu = bx * sin_y + by * cos_y;
       sp.velocity = {
-        static_cast<float>(vy_enu),                 // North
-        static_cast<float>(vx_enu),                 // East
-        static_cast<float>(-last_cmd_.twist.linear.z)  // Down
+        static_cast<float>(std::clamp(vy_enu, -10.0, 10.0)),   // North
+        static_cast<float>(std::clamp(vx_enu, -10.0, 10.0)),   // East
+        static_cast<float>(std::clamp(-bz, -5.0, 5.0))         // Down
       };
       sp.yaw = nan;
-      sp.yawspeed = static_cast<float>(-last_cmd_.twist.angular.z);
+      sp.yawspeed = static_cast<float>(std::clamp(-wz, -3.0, 3.0));
     } else {
       sp.velocity = {0.0f, 0.0f, 0.0f};
       sp.yaw = nan;

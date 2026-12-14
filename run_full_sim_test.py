@@ -24,6 +24,7 @@ from drone_interfaces.msg import (
     Detection,
     Detections,
     FlowStatus,
+    MonoScan,
     TrackedObjects,
     WorldObjects,
 )
@@ -47,6 +48,8 @@ class SimTestHarness(Node):
         sensor_qos = QoSPresetProfiles.SENSOR_DATA.value
 
         self.det_pub = self.create_publisher(Detections, '/detections', 10)
+        self.mono_scan_pub = self.create_publisher(MonoScan, '/mono_scan', 10)
+        self.wp_pub = self.create_publisher(Point, '/mission_waypoint', 10)
         self.bat_pub = self.create_publisher(BatteryState, '/battery', 10)
         self.warn_pub = self.create_publisher(Bool, '/collision_warning', 10)
         self.odom_pub = self.create_publisher(Odometry, '/odom', 10)
@@ -62,6 +65,7 @@ class SimTestHarness(Node):
         self.create_subscription(TrackedObjects, '/tracked_objects_enriched', self._cb_enriched, 10)
         self.create_subscription(WorldObjects, '/world_model', self._cb_world, 10)
         self.create_subscription(OccupancyGrid, '/occupancy_grid', self._cb_occ, 10)
+        self.create_subscription(OccupancyGrid, '/occupancy_grid', self._cb_occ_raw, 10)
         self.create_subscription(OccupancyGrid, '/local_map', self._cb_local_map, 10)
         self.create_subscription(Path, '/planned_path', self._cb_path, 10)
         self.create_subscription(FlowStatus, '/flow_status', self._cb_flow, 10)
@@ -81,6 +85,7 @@ class SimTestHarness(Node):
         self.enriched = None
         self.world = None
         self.occ = None
+        self.occ_raw = None
         self.local_map = None
         self.planned_path = None
         self.flow_status = None
@@ -110,6 +115,9 @@ class SimTestHarness(Node):
     def _cb_occ(self, msg):
         if any(v > 0 for v in msg.data):
             self.occ = msg
+
+    def _cb_occ_raw(self, msg):
+        self.occ_raw = msg
 
     def _cb_local_map(self, msg):
         if any(v > 0 for v in msg.data):
@@ -444,6 +452,65 @@ def run_suite() -> int:
         _, hal_err = hal_proc.communicate(timeout=2)
         if not all_passed and hal_err:
             print(hal_err)
+
+    # Phase F: Log-Odds Raycast Free-Space Clearing + ESDF Inflated-Start Escape (Test 9)
+    node.reset_observations()
+    map_procs = [
+        subprocess.Popen(['ros2', 'run', 'world_model_pkg', 'occupancy_manager'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+        subprocess.Popen(['ros2', 'run', 'planning_pkg', 'path_planner'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+    ]
+    try:
+        spin_for(node, 0.8)
+        odom0 = Odometry()
+        odom0.header.frame_id = 'odom'
+        odom0.pose.pose.position.x = 0.0
+        odom0.pose.pose.position.y = 0.0
+        odom0.pose.pose.position.z = 2.0
+        odom0.pose.pose.orientation.w = 1.0
+
+        wp = Point(x=5.0, y=0.0, z=2.0)
+
+        hit_scan = MonoScan()
+        hit_scan.header.frame_id = 'base_link'
+        hit_scan.angle_min = -0.5235
+        hit_scan.angle_increment = 1.047 / 24.0
+        hit_scan.range_max = 8.0
+        hit_scan.ranges = [8.0] * 24
+        hit_scan.ranges[12] = 0.50  # Obstacle close in front (inside inflation ring)
+        hit_scan.valid = [True] * 24
+
+        for _ in range(8):
+            odom0.header.stamp = node.get_clock().now().to_msg()
+            hit_scan.header.stamp = odom0.header.stamp
+            node.odom_pub.publish(odom0)
+            node.wp_pub.publish(wp)
+            node.mono_scan_pub.publish(hit_scan)
+            spin_for(node, 0.08)
+
+        spin_for(node, 0.3)
+        marked = node.occ_raw is not None and any(v >= 95 for v in node.occ_raw.data)
+        escaped = node.planned_path is not None and len(node.planned_path.poses) >= 2
+
+        clear_scan = MonoScan()
+        clear_scan.header.frame_id = 'base_link'
+        clear_scan.angle_min = -0.5235
+        clear_scan.angle_increment = 1.047 / 24.0
+        clear_scan.range_max = 8.0
+        clear_scan.ranges = [8.0] * 24
+        clear_scan.valid = [True] * 24
+        for _ in range(14):
+            odom0.header.stamp = node.get_clock().now().to_msg()
+            clear_scan.header.stamp = odom0.header.stamp
+            node.odom_pub.publish(odom0)
+            node.mono_scan_pub.publish(clear_scan)
+            spin_for(node, 0.08)
+
+        spin_for(node, 0.3)
+        cleared = node.occ_raw is not None and max(node.occ_raw.data) == 0
+        check('Test 9a: Log-Odds Raycast Marks & Clears Free Space', marked and cleared, f'marked={marked} cleared={cleared}')
+        check('Test 9b: ESDF A* B-Spline Escape from Inflated Start', escaped, f'poses={len(node.planned_path.poses) if node.planned_path else 0}')
+    finally:
+        stop_procs(map_procs)
 
     node.destroy_node()
     rclpy.shutdown()

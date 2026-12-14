@@ -169,9 +169,23 @@ private:
       }
 
       if (dus.size() >= 4) {
+        const double raw_du_med = median_val(dus);
+        const double raw_dv_med = median_val(dvs);
+        std::vector<double> filtered_du, filtered_dv;
+        filtered_du.reserve(dus.size());
+        filtered_dv.reserve(dvs.size());
+        for (size_t i = 0; i < dus.size(); ++i) {
+          if (std::abs(dus[i] - raw_du_med) <= 12.0 && std::abs(dvs[i] - raw_dv_med) <= 12.0) {
+            filtered_du.push_back(dus[i]);
+            filtered_dv.push_back(dvs[i]);
+          }
+        }
+        const double clean_du = filtered_du.empty() ? raw_du_med : median_val(filtered_du);
+        const double clean_dv = filtered_dv.empty() ? raw_dv_med : median_val(filtered_dv);
+
         // Pitch (+gyro_y) shifts ground along image Y (dv < 0); Roll (+gyro_x) shifts ground along image X (du < 0)
-        const double du_med = median_val(dus) + gyro_x_ * fx * dt;
-        const double dv_med = median_val(dvs) + gyro_y_ * fy * dt;
+        const double du_med = clean_du + gyro_x_ * fx * dt;
+        const double dv_med = clean_dv + gyro_y_ * fy * dt;
         const double z_scale = std::max(this->get_parameter("min_scale_alt_m").as_double(), baro_z_);
 
         // Ground image shifts opposite to drone motion

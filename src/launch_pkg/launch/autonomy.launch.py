@@ -10,12 +10,16 @@ def generate_launch_description():
     use_stub_camera = LaunchConfiguration('use_stub_camera')
     front_image_topic = LaunchConfiguration('front_image_topic')
     downward_image_topic = LaunchConfiguration('downward_image_topic')
+    model_path = LaunchConfiguration('model_path')
+    depth_model_path = LaunchConfiguration('depth_model_path')
 
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('use_stub_camera', default_value='false'),
         DeclareLaunchArgument('front_image_topic', default_value='/camera/front/image_raw'),
         DeclareLaunchArgument('downward_image_topic', default_value='/camera/downward/image_raw'),
+        DeclareLaunchArgument('model_path', default_value=''),
+        DeclareLaunchArgument('depth_model_path', default_value=''),
 
         # REP-103 / REP-105 static sensor transforms relative to base_link
         Node(
@@ -91,8 +95,10 @@ def generate_launch_description():
             output='screen',
             parameters=[{
                 'use_sim_time': use_sim_time,
-                'detection_fps': 5.0,
+                'detection_fps': 10.0,
                 'image_topic': front_image_topic,
+                'model_path': model_path,
+                'depth_model_path': depth_model_path,
             }],
         ),
         Node(

@@ -17,6 +17,7 @@ add_executable(behavior_manager src/behavior_manager.cpp)
 target_link_libraries(behavior_manager PUBLIC
   rclcpp::rclcpp
   ${std_msgs_TARGETS}
+  ${nav_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
   ${drone_interfaces_TARGETS}
 )

@@ -12,6 +12,7 @@
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/imu.hpp"
 #include "drone_interfaces/msg/flow_status.hpp"
+#include "drone_interfaces/msg/mono_scan.hpp"
 
 namespace {
 double median_of(std::vector<double> & vals, double fallback) {
@@ -29,8 +30,10 @@ public:
   FrontFlowNode() : Node("front_flow_node") {
     this->declare_parameter("image_topic", "/camera/front/image_raw");
     this->declare_parameter("hfov_rad", 1.047);
-    this->declare_parameter("ttc_warning_sec", 2.2);
-    this->declare_parameter("max_corners", 90);
+    this->declare_parameter("ttc_warning_sec", 2.0);
+    this->declare_parameter("max_corners", 110);
+    this->declare_parameter("num_scan_rays", 24);
+    this->declare_parameter("max_scan_range", 8.0);
 
     auto sensor_qos = rclcpp::SensorDataQoS();
     const std::string topic = this->get_parameter("image_topic").as_string();
@@ -41,6 +44,7 @@ public:
 
     imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
       "/imu/data", sensor_qos, [this](const sensor_msgs::msg::Imu & msg) {
+        gyro_x_ = msg.angular_velocity.x;
         gyro_y_ = msg.angular_velocity.y;
         gyro_z_ = msg.angular_velocity.z;
         has_imu_ = true;
@@ -52,18 +56,31 @@ public:
         const double yaw = std::atan2(
           2.0 * (q.w * q.z + q.x * q.y),
           1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-        const double vx_w = msg.twist.twist.linear.x;
-        const double vy_w = msg.twist.twist.linear.y;
-        // Project world velocity into body forward speed, fallback using position delta
+        const double cos_y = std::cos(yaw);
+        const double sin_y = std::sin(yaw);
+
         const rclcpp::Time stamp(msg.header.stamp);
         if (has_odom_pos_) {
           const double dt = (stamp - last_odom_stamp_).seconds();
           if (dt > 0.005 && dt < 1.0) {
-            const double dx = msg.pose.pose.position.x - prev_ox_;
-            const double dy = msg.pose.pose.position.y - prev_oy_;
-            const double fwd_fd = (dx * std::cos(yaw) + dy * std::sin(yaw)) / dt;
-            const double fwd_tw = vx_w * std::cos(yaw) + vy_w * std::sin(yaw);
-            forward_speed_ = (std::abs(fwd_tw) > 0.01) ? fwd_tw : fwd_fd;
+            const double vx_fd = (msg.pose.pose.position.x - prev_ox_) / dt;
+            const double vy_fd = (msg.pose.pose.position.y - prev_oy_) / dt;
+            const double vz_fd = (msg.pose.pose.position.z - prev_oz_) / dt;
+
+            const double vx_w = (std::abs(msg.twist.twist.linear.x) > 0.01 ||
+                                 std::abs(msg.twist.twist.linear.y) > 0.01)
+              ? msg.twist.twist.linear.x : vx_fd;
+            const double vy_w = (std::abs(msg.twist.twist.linear.x) > 0.01 ||
+                                 std::abs(msg.twist.twist.linear.y) > 0.01)
+              ? msg.twist.twist.linear.y : vy_fd;
+            const double vz_w = (std::abs(msg.twist.twist.linear.z) > 0.01)
+              ? msg.twist.twist.linear.z : vz_fd;
+
+            // Body FLU velocities
+            v_fwd_ = vx_w * cos_y + vy_w * sin_y;
+            v_left_ = -vx_w * sin_y + vy_w * cos_y;
+            v_up_ = vz_w;
+
             if (!has_imu_) {
               double dyaw = yaw - prev_yaw_;
               while (dyaw > 3.141592653589793) dyaw -= 2.0 * 3.141592653589793;
@@ -74,13 +91,15 @@ public:
         }
         prev_ox_ = msg.pose.pose.position.x;
         prev_oy_ = msg.pose.pose.position.y;
+        prev_oz_ = msg.pose.pose.position.z;
         prev_yaw_ = yaw;
         last_odom_stamp_ = stamp;
         has_odom_pos_ = true;
       });
 
     flow_pub_ = this->create_publisher<drone_interfaces::msg::FlowStatus>("/flow_status", 10);
-    RCLCPP_INFO(this->get_logger(), "FrontFlowNode started (320x240 PyrLK TTC & flow balance) on %s", topic.c_str());
+    scan_pub_ = this->create_publisher<drone_interfaces::msg::MonoScan>("/flow_mono_scan", 10);
+    RCLCPP_INFO(this->get_logger(), "FrontFlowNode started (3-axis derotation, dynamic FOE, 24-ray motion-stereo) on %s", topic.c_str());
   }
 
 private:
@@ -116,12 +135,12 @@ private:
 
     const double dt = (stamp - last_stamp_).seconds();
     if (dt < 0.015) {
-      return;  // Cap at ~60 Hz so inter-frame displacement is measurable
+      return;
     }
 
-    const int max_corners = std::clamp(static_cast<int>(this->get_parameter("max_corners").as_int()), 20, 200);
+    const int max_corners = std::clamp(static_cast<int>(this->get_parameter("max_corners").as_int()), 20, 220);
     std::vector<cv::Point2f> prev_pts;
-    cv::goodFeaturesToTrack(prev_gray_, prev_pts, max_corners, 0.01, 12.0);
+    cv::goodFeaturesToTrack(prev_gray_, prev_pts, max_corners, 0.01, 10.0);
     if (prev_pts.size() < 8) {
       prev_gray_ = gray.clone();
       last_stamp_ = stamp;
@@ -138,28 +157,53 @@ private:
     const double hfov = this->get_parameter("hfov_rad").as_double();
     const double fx = 320.0 / (2.0 * std::tan(hfov * 0.5));
     const double fy = fx;
-    const double du_rot = -gyro_z_ * fx * dt;
-    const double dv_rot = gyro_y_ * fy * dt;
+    constexpr double cx = 160.0;
+    constexpr double cy = 120.0;
+
+    // ROS camera optical rates from body FLU IMU rates:
+    // optical X = -Y_flu, optical Y = -Z_flu, optical Z = +X_flu
+    const double omega_x = -gyro_y_;
+    const double omega_y = -gyro_z_;
+    const double omega_z = gyro_x_;
+
+    // Dynamic Focus of Expansion shifted by lateral/vertical velocity when moving forward
+    const double foe_x = (v_fwd_ > 0.35)
+      ? std::clamp(cx - fx * (v_left_ / v_fwd_), 40.0, 280.0)
+      : cx;
+    const double foe_y = (v_fwd_ > 0.35)
+      ? std::clamp(cy - fy * (v_up_ / v_fwd_), 40.0, 200.0)
+      : cy;
+
+    const int num_rays = std::clamp(static_cast<int>(this->get_parameter("num_scan_rays").as_int()), 8, 64);
+    const double max_range = this->get_parameter("max_scan_range").as_double();
+    const double angle_min = -hfov * 0.5;
+    const double angle_inc = hfov / static_cast<double>(num_rays);
+    std::vector<std::vector<double>> bin_divs(static_cast<size_t>(num_rays));
 
     std::vector<double> left_div, center_div, right_div;
     std::vector<double> left_mag, right_mag;
 
-    constexpr double cx = 160.0;
-    constexpr double cy = 120.0;
-
     for (size_t i = 0; i < prev_pts.size(); ++i) {
-      if (!status[i] || err[i] > 18.0f) {
+      if (!status[i] || err[i] > 16.0f) {
         continue;
       }
-      const double rx = prev_pts[i].x - cx;
-      const double ry = prev_pts[i].y - cy;
-      const double r2 = rx * rx + ry * ry;
-      if (r2 < 144.0) {
-        continue;
-      }
-      const double du = (next_pts[i].x - prev_pts[i].x) - du_rot;
-      const double dv = (next_pts[i].y - prev_pts[i].y) - dv_rot;
+      const double xp = prev_pts[i].x - cx;
+      const double yp = prev_pts[i].y - cy;
+
+      // Exact pinhole 3-axis rotational optical flow
+      const double u_rot = ((xp * yp / fx) * omega_x - (fx + (xp * xp) / fx) * omega_y + yp * omega_z) * dt;
+      const double v_rot = ((fy + (yp * yp) / fy) * omega_x - (xp * yp / fy) * omega_y - xp * omega_z) * dt;
+
+      const double du = (next_pts[i].x - prev_pts[i].x) - u_rot;
+      const double dv = (next_pts[i].y - prev_pts[i].y) - v_rot;
       const double mag = std::hypot(du, dv) / dt;
+
+      const double rx = prev_pts[i].x - foe_x;
+      const double ry = prev_pts[i].y - foe_y;
+      const double r2 = rx * rx + ry * ry;
+      if (r2 < 324.0) {  // ignore near-FOE singularity (< 18 px)
+        continue;
+      }
       const double div = (du * rx + dv * ry) / (r2 * dt);  // 1 / TTC (s^-1)
 
       if (prev_pts[i].x < 106.0f) {
@@ -171,10 +215,19 @@ private:
       } else {
         if (div > 0.0) center_div.push_back(div);
       }
+
+      // Focus ray pseudo-scan on the obstacle horizon band (vertical rows 45..195)
+      if (prev_pts[i].y >= 45.0f && prev_pts[i].y <= 195.0f) {
+        const double azimuth = std::atan((cx - prev_pts[i].x) / fx);  // +left, -right
+        const int bin = static_cast<int>(std::floor((azimuth - angle_min) / angle_inc));
+        if (bin >= 0 && bin < num_rays) {
+          bin_divs[static_cast<size_t>(bin)].push_back(div);
+        }
+      }
     }
 
     auto div_to_ttc = [](std::vector<double> & divs) {
-      if (divs.size() < 3) return 20.0;
+      if (divs.size() < 4) return 20.0;
       const double d = median_of(divs, 0.0);
       return (d > 0.05) ? std::clamp(1.0 / d, 0.2, 20.0) : 20.0;
     };
@@ -191,9 +244,11 @@ private:
       : 0.0;
 
     const double ttc_warn = this->get_parameter("ttc_warning_sec").as_double();
-    const bool looming = (forward_speed_ > 0.15) && (c_ttc < ttc_warn);
-    const double dist_est = (forward_speed_ > 0.15 && c_ttc < 10.0)
-      ? std::clamp(forward_speed_ * c_ttc, 0.5, 12.0)
+    const bool yaw_steady = (std::abs(gyro_z_) < 0.75);
+    const bool forward_moving = (v_fwd_ > 0.25);
+    const bool looming = forward_moving && yaw_steady && (c_ttc < ttc_warn);
+    const double dist_est = (forward_moving && yaw_steady && c_ttc < 10.0)
+      ? std::clamp(v_fwd_ * c_ttc, 0.4, 12.0)
       : 12.0;
 
     drone_interfaces::msg::FlowStatus out;
@@ -206,6 +261,34 @@ private:
     out.stamp = stamp;
     flow_pub_->publish(out);
 
+    // Publish 24-ray motion-stereo scan when translating forward steadily
+    drone_interfaces::msg::MonoScan scan;
+    scan.header.stamp = stamp;
+    scan.header.frame_id = "base_link";
+    scan.angle_min = static_cast<float>(angle_min);
+    scan.angle_increment = static_cast<float>(angle_inc);
+    scan.range_max = static_cast<float>(max_range);
+    scan.ranges.assign(static_cast<size_t>(num_rays), static_cast<float>(max_range));
+    scan.valid.assign(static_cast<size_t>(num_rays), false);
+
+    if (v_fwd_ > 0.30 && yaw_steady) {
+      for (int k = 0; k < num_rays; ++k) {
+        auto & bd = bin_divs[static_cast<size_t>(k)];
+        if (bd.size() < 2) {
+          continue;
+        }
+        const double med_div = median_of(bd, 0.0);
+        scan.valid[static_cast<size_t>(k)] = true;
+        if (med_div > 0.14) {
+          scan.ranges[static_cast<size_t>(k)] = static_cast<float>(
+            std::clamp(v_fwd_ / med_div, 0.4, max_range));
+        } else {
+          scan.ranges[static_cast<size_t>(k)] = static_cast<float>(max_range);
+        }
+      }
+    }
+    scan_pub_->publish(scan);
+
     prev_gray_ = gray.clone();
     last_stamp_ = stamp;
   }
@@ -214,15 +297,20 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Publisher<drone_interfaces::msg::FlowStatus>::SharedPtr flow_pub_;
+  rclcpp::Publisher<drone_interfaces::msg::MonoScan>::SharedPtr scan_pub_;
 
   cv::Mat prev_gray_;
   rclcpp::Time last_stamp_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_odom_stamp_{0, 0, RCL_ROS_TIME};
+  double gyro_x_ = 0.0;
   double gyro_y_ = 0.0;
   double gyro_z_ = 0.0;
-  double forward_speed_ = 0.0;
+  double v_fwd_ = 0.0;
+  double v_left_ = 0.0;
+  double v_up_ = 0.0;
   double prev_ox_ = 0.0;
   double prev_oy_ = 0.0;
+  double prev_oz_ = 0.0;
   double prev_yaw_ = 0.0;
   bool has_imu_ = false;
   bool has_odom_pos_ = false;

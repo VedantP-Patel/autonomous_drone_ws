@@ -32,9 +32,9 @@ struct WorldObjectState {
 class WorldModelNode : public rclcpp::Node {
 public:
   WorldModelNode() : Node("world_model_node") {
-    this->declare_parameter("memory_timeout", 2.0);
-    this->declare_parameter("static_memory_timeout", 6.0);
-    this->declare_parameter("static_dedup_radius", 0.85);
+    this->declare_parameter("memory_timeout", 1.5);
+    this->declare_parameter("static_memory_timeout", 30.0);
+    this->declare_parameter("static_dedup_radius", 0.70);
     this->declare_parameter("image_width", 640.0);
     this->declare_parameter("hfov_rad", 1.047);
 

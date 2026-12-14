@@ -115,7 +115,7 @@
 
     <model name="obstacle_pillar_3">
       <static>true</static>
-      <pose>2.5 4.5 1.25 0 0 0</pose>
+      <pose>4.5 4.5 1.25 0 0 0</pose>
       <link name="link">
         <collision name="c"><geometry><cylinder><radius>0.35</radius><length>2.5</length></cylinder></geometry></collision>
         <visual name="v">

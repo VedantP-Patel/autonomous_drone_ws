@@ -54,6 +54,7 @@ struct ControllerParams {
 
   double hover_duration;
   double lookahead_dist;
+  double max_accel;
 
   double waypoint_tolerance;
   double home_tolerance;
@@ -115,7 +116,8 @@ public:
     this->declare_parameter("max_yaw_rate", 1.2);
     this->declare_parameter("takeoff_alt", 2.0);
     this->declare_parameter("hover_duration", 2.0);
-    this->declare_parameter("lookahead_dist", 1.6);
+    this->declare_parameter("lookahead_dist", 1.45);
+    this->declare_parameter("max_accel", 2.2);
     this->declare_parameter("waypoint_tolerance", 0.35);
     this->declare_parameter("home_tolerance", 0.5);
     this->declare_parameter("freeze_timeout", 0.5);
@@ -232,6 +234,7 @@ private:
     params_.takeoff_alt = this->get_parameter("takeoff_alt").as_double();
     params_.hover_duration = this->get_parameter("hover_duration").as_double();
     params_.lookahead_dist = this->get_parameter("lookahead_dist").as_double();
+    params_.max_accel = this->get_parameter("max_accel").as_double();
     params_.waypoint_tolerance = this->get_parameter("waypoint_tolerance").as_double();
     params_.home_tolerance = this->get_parameter("home_tolerance").as_double();
     params_.freeze_timeout = this->get_parameter("freeze_timeout").as_double();
@@ -296,17 +299,26 @@ private:
       cmd.twist.angular.z = std::clamp(
         params_.kp_yaw * yaw_error, -params_.max_yaw_rate, params_.max_yaw_rate);
 
-      // Smooth coupled heading alignment: slow forward motion on sharp turns instead of stop-go stutter
+      // Look-where-you-fly yaw gate: pivot cleanly onto corridor before accelerating into unmapped FOV
       const double abs_yaw = std::abs(yaw_error);
-      const double align_scale = (abs_yaw > 0.9)
-        ? 0.2
-        : std::clamp(std::cos(yaw_error), 0.35, 1.0);
-      double vx = params_.kp * body_ex * align_scale;
-      double vy = params_.kp * body_ey * align_scale;
-      const double h_norm = std::hypot(vx, vy);
-      if (h_norm > params_.max_speed) {
-        vx *= (params_.max_speed / h_norm);
-        vy *= (params_.max_speed / h_norm);
+      double vx = params_.kp * body_ex;
+      double vy = params_.kp * body_ey;
+      if (abs_yaw > 0.62) {
+        const double h_norm = std::hypot(vx, vy);
+        const double cap = 0.14;
+        if (h_norm > cap && h_norm > 1e-4) {
+          vx *= (cap / h_norm);
+          vy *= (cap / h_norm);
+        }
+      } else {
+        const double align_scale = std::clamp(std::cos(yaw_error * 1.15), 0.30, 1.0);
+        vx *= align_scale;
+        vy *= align_scale;
+        const double h_norm = std::hypot(vx, vy);
+        if (h_norm > params_.max_speed) {
+          vx *= (params_.max_speed / h_norm);
+          vy *= (params_.max_speed / h_norm);
+        }
       }
       cmd.twist.linear.x = vx;
       cmd.twist.linear.y = vy;
@@ -405,20 +417,21 @@ private:
     const bool path_fresh = has_path_ && latest_path_ && !latest_path_->poses.empty() &&
       (this->now() - last_path_time_).seconds() < 1.5;
     const bool flow_fresh = has_flow_ && (this->now() - last_flow_time_).seconds() < 0.8;
-    const bool flow_urgent = flow_fresh && latest_flow_.obstacle_looming && latest_flow_.center_ttc < 1.2f;
+    const bool flow_urgent = flow_fresh && latest_flow_.obstacle_looming && latest_flow_.center_ttc < 0.90f;
 
-    // Detect physical stall while trying to fly so drone never stays pressed against a wall/pillar
+    // Detect physical stall while trying to translate (do not trigger while deliberately pivoting onto heading)
     bool stalled = false;
-    if (state_ == MissionState::FLY_TO_WAYPOINT ||
-        state_ == MissionState::RETURN_HOME ||
-        state_ == MissionState::AVOID_OBSTACLE)
+    if ((state_ == MissionState::FLY_TO_WAYPOINT ||
+         state_ == MissionState::RETURN_HOME ||
+         state_ == MissionState::AVOID_OBSTACLE) &&
+        std::abs(prev_cmd_wz_) <= 0.45)
     {
       if (!has_progress_anchor_) {
         progress_x_ = current_x_;
         progress_y_ = current_y_;
         last_progress_time_ = this->now();
         has_progress_anchor_ = true;
-      } else if (std::hypot(current_x_ - progress_x_, current_y_ - progress_y_) > 0.25) {
+      } else if (std::hypot(current_x_ - progress_x_, current_y_ - progress_y_) > 0.22) {
         progress_x_ = current_x_;
         progress_y_ = current_y_;
         last_progress_time_ = this->now();
@@ -429,7 +442,8 @@ private:
       has_progress_anchor_ = false;
     }
 
-    const bool emergency_avoid = flow_urgent || stalled || ((obstacle_detected_ || collision_warning_) && !path_fresh);
+    // Let A* B-spline planner handle detours cleanly; trigger reflex only on imminent flow/stall/unplanned threat
+    const bool emergency_avoid = flow_urgent || stalled || (collision_warning_ && !path_fresh);
     const bool avoid_cooldown_ok = !has_avoided_ || (this->now() - last_avoid_time_).seconds() > 3.5;
     bool just_entered_avoid = false;
     if (emergency_avoid &&
@@ -440,14 +454,14 @@ private:
         avoid_cooldown_ok)
     {
       resume_state_ = state_;
-      double ox = stalled ? -1.0 : avoidance_offset_.x;
+      double ox = stalled ? -0.7 : avoidance_offset_.x;
       double oy = avoidance_offset_.y;
       if (oy == 0.0 && avoidance_offset_.z == 0.0) {
-        oy = (flow_fresh && latest_flow_.steer_bias >= 0.0f) ? 2.0 : -2.0;
+        oy = (flow_fresh && latest_flow_.steer_bias >= 0.0f) ? 1.2 : -1.2;
       }
       const double h_step = std::hypot(ox, oy);
-      if (h_step > 2.4) {
-        const double scale = 2.4 / h_step;
+      if (h_step > 1.5) {
+        const double scale = 1.5 / h_step;
         ox *= scale;
         oy *= scale;
       }
@@ -456,7 +470,7 @@ private:
       const double sin_y = std::sin(current_yaw_);
       avoid_target_.x = current_x_ + (ox * cos_y - oy * sin_y);
       avoid_target_.y = current_y_ + (ox * sin_y + oy * cos_y);
-      avoid_target_.z = std::clamp(current_z_ + oz, 1.5, 3.0);
+      avoid_target_.z = std::clamp(current_z_ + oz, 1.5, 3.2);
       avoid_enter_time_ = this->now();
       has_avoid_target_ = true;
       has_progress_anchor_ = false;
@@ -517,7 +531,7 @@ private:
           "Avoiding obstacle toward (%.1f, %.1f, %.1f)...",
           avoid_target_.x, avoid_target_.y, avoid_target_.z);
 
-        const bool avoid_timed_out = (this->now() - avoid_enter_time_).seconds() > 3.5;
+        const bool avoid_timed_out = (this->now() - avoid_enter_time_).seconds() > 2.0;
         if (!just_entered_avoid && (stalled || avoid_timed_out)) {
           RCLCPP_WARN(
             this->get_logger(),
@@ -584,6 +598,18 @@ private:
       }
     }
 
+    // S-curve velocity slew limiting (smooth flight, protects motors & camera stabilization)
+    const double max_dv = std::max(params_.max_accel, params_.max_speed * 2.5) * 0.05;
+    auto slew = [max_dv](double target, double & prev) {
+      const double delta = std::clamp(target - prev, -max_dv, max_dv);
+      prev += delta;
+      return prev;
+    };
+    cmd.twist.linear.x = slew(cmd.twist.linear.x, prev_cmd_vx_);
+    cmd.twist.linear.y = slew(cmd.twist.linear.y, prev_cmd_vy_);
+    cmd.twist.linear.z = slew(cmd.twist.linear.z, prev_cmd_vz_);
+    prev_cmd_wz_ = cmd.twist.angular.z;
+
     cmd_pub_->publish(cmd);
   }
 
@@ -636,6 +662,7 @@ private:
 
   double current_x_ = 0.0, current_y_ = 0.0, current_z_ = 0.0, current_yaw_ = 0.0;
   double progress_x_ = 0.0, progress_y_ = 0.0;
+  double prev_cmd_vx_ = 0.0, prev_cmd_vy_ = 0.0, prev_cmd_vz_ = 0.0, prev_cmd_wz_ = 0.0;
   FailsafeLevel failsafe_level_ = FailsafeLevel::NONE;
 
   bool failsafe_land_ = false;

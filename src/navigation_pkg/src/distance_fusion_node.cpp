@@ -19,7 +19,7 @@ public:
     this->declare_parameter("distance_k", 500.0);
     this->declare_parameter("pillar_k", 1040.0);
     this->declare_parameter("wall_k", 700.0);
-    this->declare_parameter("min_distance", 0.2);
+    this->declare_parameter("min_distance", 0.35);
     this->declare_parameter("velocity_scale", 0.004);
 
     tracked_sub_ = this->create_subscription<drone_interfaces::msg::TrackedObjects>(
@@ -29,7 +29,7 @@ public:
     enriched_pub_ = this->create_publisher<drone_interfaces::msg::TrackedObjects>(
       "/tracked_objects_enriched", 10);
 
-    RCLCPP_INFO(this->get_logger(), "DistanceFusionNode started (monocular pinhole + expansion threat)");
+    RCLCPP_INFO(this->get_logger(), "DistanceFusionNode started (monocular pinhole + close-wall extrapolation)");
   }
 
 private:
@@ -48,14 +48,14 @@ private:
       const double k = (obj.label == "wall") ? wall_k : ((obj.label == "pillar") ? pillar_k : distance_k);
       if (obj.height > 0) {
         if (obj.label == "wall" && obj.height >= 440) {
-          // Wall fills full vertical camera FOV: clamp close so A* inflates right at the wall face
-          distance = 1.4;
+          // Wall spans full vertical FOV (< 1.5 m): map closely without clamping at 1.4 m
+          distance = std::clamp(wall_k / (static_cast<double>(obj.height) * 1.45), 0.45, 1.15);
         } else {
           distance = std::max(min_distance, k / static_cast<double>(obj.height));
         }
       }
 
-      // Include both closing bbox expansion and static close proximity in threat_score
+      // Include both closing bbox expansion and close proximity in threat_score
       double expansion_threat = 0.0;
       auto it = prev_heights_.find(obj.track_id);
       if (it != prev_heights_.end() && obj.height > 0 && it->second.height > 0.0) {
@@ -63,15 +63,15 @@ private:
         if (dt > 0.02 && dt < 1.5) {
           const double dh_rel = ((obj.height - it->second.height) / it->second.height) / dt;
           if (dh_rel > 0.0) {
-            expansion_threat = std::clamp(dh_rel * 1.2, 0.0, 0.8);
+            expansion_threat = std::clamp(dh_rel * 1.2, 0.0, 0.85);
           }
         }
       }
       prev_heights_[obj.track_id] = {static_cast<double>(obj.height), now};
 
       const double speed = std::hypot(obj.velocity_x, obj.velocity_y);
-      const double speed_threat = (speed * velocity_scale) * (1.0 / distance);
-      const double proximity_threat = (distance < 2.5) ? (1.0 - distance / 2.5) * 0.8 : 0.0;
+      const double speed_threat = (speed * velocity_scale) * (1.0 / std::max(0.4, distance));
+      const double proximity_threat = (distance < 2.5) ? (1.0 - distance / 2.5) * 0.85 : 0.0;
       const double threat = std::clamp(
         std::max({speed_threat, expansion_threat, proximity_threat}), 0.0, 1.0);
 

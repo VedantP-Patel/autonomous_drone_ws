@@ -22,8 +22,11 @@ class PathPlanner : public rclcpp::Node {
 public:
   PathPlanner() : Node("path_planner") {
     this->declare_parameter("lethal_cost_threshold", 95);
-    this->declare_parameter("lookahead_distance", 1.5);
-    this->declare_parameter("replan_improvement_ratio", 0.85);
+    this->declare_parameter("los_cost_threshold", 88);
+    this->declare_parameter("replan_cost_threshold", 68);
+    this->declare_parameter("lookahead_distance", 1.45);
+    this->declare_parameter("replan_improvement_ratio", 0.88);
+    this->declare_parameter("esdf_weight", 0.12);
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
       "/odom", 10, [this](const nav_msgs::msg::Odometry & msg) {
@@ -49,8 +52,8 @@ public:
     path_pub_ = this->create_publisher<nav_msgs::msg::Path>("/planned_path", 10);
     safe_wp_pub_ = this->create_publisher<geometry_msgs::msg::PointStamped>("/safe_waypoint", 10);
 
-    timer_ = this->create_timer(200ms, std::bind(&PathPlanner::plan_step, this));
-    RCLCPP_INFO(this->get_logger(), "PathPlanner started (weighted 8-conn A* + LoS smoother)");
+    timer_ = this->create_timer(100ms, std::bind(&PathPlanner::plan_step, this));
+    RCLCPP_INFO(this->get_logger(), "PathPlanner started (10Hz ESDF-weighted A* + cubic B-spline smoother)");
   }
 
 private:
@@ -82,7 +85,7 @@ private:
     const nav_msgs::msg::OccupancyGrid & g,
     const geometry_msgs::msg::Point & a,
     const geometry_msgs::msg::Point & b,
-    int lethal) const
+    int max_allowed_cost) const
   {
     const double dist = std::hypot(b.x - a.x, b.y - a.y);
     const double step = std::max(0.05, g.info.resolution * 0.5);
@@ -91,7 +94,7 @@ private:
       const double t = static_cast<double>(i) / static_cast<double>(n);
       int gx = 0, gy = 0;
       if (world_to_grid(g, a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), gx, gy)) {
-        if (cell_cost(g, gx, gy) >= lethal) {
+        if (cell_cost(g, gx, gy) >= max_allowed_cost) {
           return false;
         }
       }
@@ -99,18 +102,103 @@ private:
     return true;
   }
 
-  double path_length(const std::vector<geometry_msgs::msg::Point> & pts) const {
+  double path_score(
+    const nav_msgs::msg::OccupancyGrid & g,
+    const std::vector<geometry_msgs::msg::Point> & pts) const
+  {
     double total = 0.0;
     for (size_t i = 1; i < pts.size(); ++i) {
-      total += std::hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+      const double seg = std::hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+      int gx = 0, gy = 0;
+      double c_mid = 0.0;
+      if (world_to_grid(g, 0.5 * (pts[i].x + pts[i - 1].x), 0.5 * (pts[i].y + pts[i - 1].y), gx, gy)) {
+        c_mid = static_cast<double>(std::max<int8_t>(0, cell_cost(g, gx, gy)));
+      }
+      total += seg * (1.0 + 0.04 * c_mid);
     }
     return total;
+  }
+
+  std::vector<geometry_msgs::msg::Point> smooth_bspline(
+    const nav_msgs::msg::OccupancyGrid & g,
+    const std::vector<geometry_msgs::msg::Point> & poly,
+    int lethal) const
+  {
+    if (poly.size() <= 2) {
+      return poly;
+    }
+
+    // Subdivide long segments so the uniform cubic B-spline stays tight on long corridors
+    std::vector<geometry_msgs::msg::Point> ctrl;
+    ctrl.push_back(poly.front());
+    for (size_t i = 0; i + 1 < poly.size(); ++i) {
+      const auto & a = poly[i];
+      const auto & b = poly[i + 1];
+      const double seg = std::hypot(b.x - a.x, b.y - a.y);
+      const int subs = std::max(1, static_cast<int>(std::ceil(seg / 1.2)));
+      for (int s = 1; s <= subs; ++s) {
+        const double t = static_cast<double>(s) / static_cast<double>(subs);
+        geometry_msgs::msg::Point p;
+        p.x = a.x + t * (b.x - a.x);
+        p.y = a.y + t * (b.y - a.y);
+        p.z = a.z + t * (b.z - a.z);
+        ctrl.push_back(p);
+      }
+    }
+    if (ctrl.size() < 4) {
+      return poly;
+    }
+
+    // Pad endpoints twice so the curve starts and ends smoothly at P0 and Pn
+    std::vector<geometry_msgs::msg::Point> padded;
+    padded.reserve(ctrl.size() + 2);
+    padded.push_back(ctrl.front());
+    padded.insert(padded.end(), ctrl.begin(), ctrl.end());
+    padded.push_back(ctrl.back());
+
+    std::vector<geometry_msgs::msg::Point> spline;
+    spline.push_back(poly.front());
+    constexpr int kSamplesPerSpan = 3;
+    for (size_t i = 0; i + 3 < padded.size(); ++i) {
+      const auto & p0 = padded[i];
+      const auto & p1 = padded[i + 1];
+      const auto & p2 = padded[i + 2];
+      const auto & p3 = padded[i + 3];
+      for (int s = 1; s <= kSamplesPerSpan; ++s) {
+        const double u = static_cast<double>(s) / static_cast<double>(kSamplesPerSpan);
+        const double om = 1.0 - u;
+        const double b0 = (om * om * om) / 6.0;
+        const double b1 = (3.0 * u * u * u - 6.0 * u * u + 4.0) / 6.0;
+        const double b2 = (-3.0 * u * u * u + 3.0 * u * u + 3.0 * u + 1.0) / 6.0;
+        const double b3 = (u * u * u) / 6.0;
+
+        geometry_msgs::msg::Point q;
+        q.x = b0 * p0.x + b1 * p1.x + b2 * p2.x + b3 * p3.x;
+        q.y = b0 * p0.y + b1 * p1.y + b2 * p2.y + b3 * p3.y;
+        q.z = b0 * p0.z + b1 * p1.z + b2 * p2.z + b3 * p3.z;
+
+        int gx = 0, gy = 0;
+        if (world_to_grid(g, q.x, q.y, gx, gy) && cell_cost(g, gx, gy) >= lethal) {
+          // Curve sample clipped an inflated edge: fall back to safe LoS polyline
+          return poly;
+        }
+        if (std::hypot(q.x - spline.back().x, q.y - spline.back().y) >= 0.20) {
+          spline.push_back(q);
+        }
+      }
+    }
+    if (std::hypot(poly.back().x - spline.back().x, poly.back().y - spline.back().y) > 0.05) {
+      spline.push_back(poly.back());
+    }
+    return spline;
   }
 
   bool run_astar(
     const nav_msgs::msg::OccupancyGrid & g,
     const geometry_msgs::msg::Point & goal_world,
     int lethal,
+    int los_thresh,
+    double esdf_weight,
     std::vector<geometry_msgs::msg::Point> & out_pts) const
   {
     const int w = static_cast<int>(g.info.width);
@@ -120,7 +208,6 @@ private:
       return false;
     }
 
-    // Clamp out-of-grid goals onto the local costmap boundary along the goal vector
     geometry_msgs::msg::Point clamped_goal = goal_world;
     if (!world_to_grid(g, goal_world.x, goal_world.y, gx, gy)) {
       const double half_w = w * g.info.resolution * 0.45;
@@ -139,10 +226,9 @@ private:
       }
     }
 
-    // Nudge goal out of lethal cell if an obstacle sits right on it
     if (cell_cost(g, gx, gy) >= lethal) {
       bool found = false;
-      for (int r = 1; r <= 6 && !found; ++r) {
+      for (int r = 1; r <= 8 && !found; ++r) {
         for (int dy = -r; dy <= r && !found; ++dy) {
           for (int dx = -r; dx <= r && !found; ++dx) {
             const int nx = gx + dx, ny = gy + dy;
@@ -170,6 +256,7 @@ private:
 
     const int start_idx = sy * w + sx;
     const int goal_idx = gy * w + gx;
+    const bool started_in_lethal = (cell_cost(g, sx, sy) >= lethal);
     g_score[static_cast<size_t>(start_idx)] = 0.0;
     open.push({std::hypot(gx - sx, gy - sy), start_idx});
 
@@ -190,6 +277,7 @@ private:
 
       const int cx = cur.idx % w;
       const int cy = cur.idx / w;
+      const int8_t cur_c = cell_cost(g, cx, cy);
       for (int k = 0; k < 8; ++k) {
         const int nx = cx + dxs[k];
         const int ny = cy + dys[k];
@@ -198,11 +286,13 @@ private:
         if (closed[static_cast<size_t>(n_idx)]) continue;
 
         const int8_t c = cell_cost(g, nx, ny);
-        // Allow stepping out if drone start cell itself is within an inflated zone
-        if (c >= lethal && std::hypot(nx - sx, ny - sy) > 2.5) {
+        const bool escaping_start =
+          started_in_lethal && (cur_c >= lethal) && (std::hypot(nx - sx, ny - sy) <= 6.0);
+        if (c >= lethal && !escaping_start) {
           continue;
         }
-        const double penalty = 1.0 + 0.05 * static_cast<double>(std::max<int8_t>(0, c));
+        const double escape_penalty = (c >= lethal) ? 45.0 : 0.0;
+        const double penalty = 1.0 + esdf_weight * static_cast<double>(std::max<int8_t>(0, c)) + escape_penalty;
         const double tentative = g_score[static_cast<size_t>(cur.idx)] + step_costs[k] * penalty;
         if (tentative < g_score[static_cast<size_t>(n_idx)]) {
           g_score[static_cast<size_t>(n_idx)] = tentative;
@@ -229,27 +319,28 @@ private:
       }
     }
 
-    // Line-of-sight string-pulling smoother to remove grid staircases
-    out_pts.clear();
+    // Line-of-sight string pulling preserving ESDF clearance margin
+    std::vector<geometry_msgs::msg::Point> los_pts;
     if (!raw.empty()) {
       size_t anchor = 0;
-      out_pts.push_back(raw[0]);
+      los_pts.push_back(raw[0]);
       while (anchor + 1 < raw.size()) {
         size_t furthest = anchor + 1;
         for (size_t probe = raw.size() - 1; probe > anchor + 1; --probe) {
-          if (line_of_sight_free(g, raw[anchor], raw[probe], lethal)) {
+          if (line_of_sight_free(g, raw[anchor], raw[probe], los_thresh)) {
             furthest = probe;
             break;
           }
         }
-        out_pts.push_back(raw[furthest]);
+        los_pts.push_back(raw[furthest]);
         anchor = furthest;
       }
-      // Re-attach final mission goal beyond local grid boundary if clamped
       if (clamped_goal.x != goal_world.x || clamped_goal.y != goal_world.y) {
-        out_pts.push_back(goal_world);
+        los_pts.push_back(goal_world);
       }
     }
+
+    out_pts = smooth_bspline(g, los_pts, lethal);
     return !out_pts.empty();
   }
 
@@ -259,21 +350,30 @@ private:
     }
 
     const int lethal = static_cast<int>(this->get_parameter("lethal_cost_threshold").as_int());
+    const int los_thresh = static_cast<int>(this->get_parameter("los_cost_threshold").as_int());
+    const int replan_cost = static_cast<int>(this->get_parameter("replan_cost_threshold").as_int());
     const double lookahead = this->get_parameter("lookahead_distance").as_double();
     const double improve_ratio = this->get_parameter("replan_improvement_ratio").as_double();
+    const double esdf_w = this->get_parameter("esdf_weight").as_double();
 
     std::vector<geometry_msgs::msg::Point> candidate;
-    if (latest_grid_ && run_astar(*latest_grid_, mission_waypoint_, lethal, candidate)) {
+    if (latest_grid_ && run_astar(*latest_grid_, mission_waypoint_, lethal, los_thresh, esdf_w, candidate)) {
       bool existing_valid = active_waypoints_.size() >= 2;
       if (existing_valid) {
-        for (size_t i = 1; i < active_waypoints_.size(); ++i) {
-          if (!line_of_sight_free(*latest_grid_, active_waypoints_[i - 1], active_waypoints_[i], lethal)) {
+        // Replan if active path dips into high-cost ESDF band or drone drifted > 1.2m off path
+        double min_d = std::numeric_limits<double>::infinity();
+        for (size_t i = 0; i < active_waypoints_.size(); ++i) {
+          min_d = std::min(min_d, std::hypot(active_waypoints_[i].x - current_pos_.x, active_waypoints_[i].y - current_pos_.y));
+          if (i > 0 && !line_of_sight_free(*latest_grid_, active_waypoints_[i - 1], active_waypoints_[i], replan_cost)) {
             existing_valid = false;
             break;
           }
         }
+        if (min_d > 1.2) {
+          existing_valid = false;
+        }
       }
-      if (!existing_valid || path_length(candidate) < improve_ratio * path_length(active_waypoints_)) {
+      if (!existing_valid || path_score(*latest_grid_, candidate) < improve_ratio * path_score(*latest_grid_, active_waypoints_)) {
         active_waypoints_ = std::move(candidate);
       }
     } else if (active_waypoints_.empty()) {
@@ -293,12 +393,20 @@ private:
     }
     path_pub_->publish(path_msg);
 
-    // Pick lookahead carrot along smoothed path
+    // Pick lookahead carrot along smooth path starting from nearest path vertex
+    size_t closest_idx = 0;
+    double best_d = std::numeric_limits<double>::infinity();
+    for (size_t i = 0; i < active_waypoints_.size(); ++i) {
+      const double d = std::hypot(active_waypoints_[i].x - current_pos_.x, active_waypoints_[i].y - current_pos_.y);
+      if (d < best_d) {
+        best_d = d;
+        closest_idx = i;
+      }
+    }
+
     geometry_msgs::msg::Point carrot = mission_waypoint_;
-    for (size_t i = 1; i < active_waypoints_.size(); ++i) {
-      const double d = std::hypot(
-        active_waypoints_[i].x - current_pos_.x,
-        active_waypoints_[i].y - current_pos_.y);
+    for (size_t i = closest_idx + 1; i < active_waypoints_.size(); ++i) {
+      const double d = std::hypot(active_waypoints_[i].x - current_pos_.x, active_waypoints_[i].y - current_pos_.y);
       carrot = active_waypoints_[i];
       if (d >= lookahead) {
         break;

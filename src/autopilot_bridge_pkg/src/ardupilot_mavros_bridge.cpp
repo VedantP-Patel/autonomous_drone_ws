@@ -158,12 +158,14 @@ private:
       // Rotate body FLU /cmd_vel into world ENU for /mavros/setpoint_velocity/cmd_vel
       const double cos_y = std::cos(current_yaw_);
       const double sin_y = std::sin(current_yaw_);
-      const double bx = last_cmd_.twist.linear.x;
-      const double by = last_cmd_.twist.linear.y;
-      enu_cmd.twist.linear.x = bx * cos_y - by * sin_y;
-      enu_cmd.twist.linear.y = bx * sin_y + by * cos_y;
-      enu_cmd.twist.linear.z = last_cmd_.twist.linear.z;
-      enu_cmd.twist.angular.z = last_cmd_.twist.angular.z;
+      const double bx = std::isfinite(last_cmd_.twist.linear.x) ? last_cmd_.twist.linear.x : 0.0;
+      const double by = std::isfinite(last_cmd_.twist.linear.y) ? last_cmd_.twist.linear.y : 0.0;
+      const double bz = std::isfinite(last_cmd_.twist.linear.z) ? last_cmd_.twist.linear.z : 0.0;
+      const double wz = std::isfinite(last_cmd_.twist.angular.z) ? last_cmd_.twist.angular.z : 0.0;
+      enu_cmd.twist.linear.x = std::clamp(bx * cos_y - by * sin_y, -10.0, 10.0);
+      enu_cmd.twist.linear.y = std::clamp(bx * sin_y + by * cos_y, -10.0, 10.0);
+      enu_cmd.twist.linear.z = std::clamp(bz, -5.0, 5.0);
+      enu_cmd.twist.angular.z = std::clamp(wz, -3.0, 3.0);
     }
 
     mav_vel_pub_->publish(enu_cmd);

@@ -26,6 +26,7 @@ target_link_libraries(detector_node PUBLIC
   rclcpp::rclcpp
   cv_bridge::cv_bridge
   ${OpenCV_LIBRARIES}
+  ${nav_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
   ${drone_interfaces_TARGETS}
 )
