@@ -69,6 +69,7 @@ public:
   : Node("mission_controller"),
     hover_start_time_(0, 0, RCL_ROS_TIME),
     last_avoid_time_(0, 0, RCL_ROS_TIME),
+    avoid_enter_time_(0, 0, RCL_ROS_TIME),
     last_path_time_(0, 0, RCL_ROS_TIME),
     last_flow_time_(0, 0, RCL_ROS_TIME),
     last_landing_target_time_(0, 0, RCL_ROS_TIME),
@@ -408,7 +409,10 @@ private:
 
     // Detect physical stall while trying to fly so drone never stays pressed against a wall/pillar
     bool stalled = false;
-    if (state_ == MissionState::FLY_TO_WAYPOINT || state_ == MissionState::RETURN_HOME) {
+    if (state_ == MissionState::FLY_TO_WAYPOINT ||
+        state_ == MissionState::RETURN_HOME ||
+        state_ == MissionState::AVOID_OBSTACLE)
+    {
       if (!has_progress_anchor_) {
         progress_x_ = current_x_;
         progress_y_ = current_y_;
@@ -427,6 +431,7 @@ private:
 
     const bool emergency_avoid = flow_urgent || stalled || ((obstacle_detected_ || collision_warning_) && !path_fresh);
     const bool avoid_cooldown_ok = !has_avoided_ || (this->now() - last_avoid_time_).seconds() > 3.5;
+    bool just_entered_avoid = false;
     if (emergency_avoid &&
         state_ != MissionState::TAKEOFF &&
         state_ != MissionState::LAND &&
@@ -435,10 +440,16 @@ private:
         avoid_cooldown_ok)
     {
       resume_state_ = state_;
-      const double ox = stalled ? -1.0 : avoidance_offset_.x;
+      double ox = stalled ? -1.0 : avoidance_offset_.x;
       double oy = avoidance_offset_.y;
       if (oy == 0.0 && avoidance_offset_.z == 0.0) {
-        oy = (flow_fresh && latest_flow_.steer_bias >= 0.0f) ? 3.0 : -3.0;
+        oy = (flow_fresh && latest_flow_.steer_bias >= 0.0f) ? 2.0 : -2.0;
+      }
+      const double h_step = std::hypot(ox, oy);
+      if (h_step > 2.4) {
+        const double scale = 2.4 / h_step;
+        ox *= scale;
+        oy *= scale;
       }
       const double oz = avoidance_offset_.z;
       const double cos_y = std::cos(current_yaw_);
@@ -446,8 +457,10 @@ private:
       avoid_target_.x = current_x_ + (ox * cos_y - oy * sin_y);
       avoid_target_.y = current_y_ + (ox * sin_y + oy * cos_y);
       avoid_target_.z = std::clamp(current_z_ + oz, 1.5, 3.0);
+      avoid_enter_time_ = this->now();
       has_avoid_target_ = true;
       has_progress_anchor_ = false;
+      just_entered_avoid = true;
       set_state(MissionState::AVOID_OBSTACLE);
     }
 
@@ -504,17 +517,30 @@ private:
           "Avoiding obstacle toward (%.1f, %.1f, %.1f)...",
           avoid_target_.x, avoid_target_.y, avoid_target_.z);
 
-        if (has_avoid_target_) {
+        const bool avoid_timed_out = (this->now() - avoid_enter_time_).seconds() > 3.5;
+        if (!just_entered_avoid && (stalled || avoid_timed_out)) {
+          RCLCPP_WARN(
+            this->get_logger(),
+            "Avoidance %s; yielding back to A* path.",
+            stalled ? "stalled" : "timed out");
+          last_avoid_time_ = this->now();
+          has_avoided_ = true;
+          has_avoid_target_ = false;
+          has_progress_anchor_ = false;
+          set_state(resume_state_);
+        } else if (has_avoid_target_) {
           if (fly_toward(avoid_target_, avoid_target_, params_.waypoint_tolerance, cmd)) {
             RCLCPP_INFO(this->get_logger(), "Reached avoidance waypoint! Resuming mission.");
             last_avoid_time_ = this->now();
             has_avoided_ = true;
             has_avoid_target_ = false;
+            has_progress_anchor_ = false;
             set_state(resume_state_);
           }
         } else if (!obstacle_detected_ && !collision_warning_ && !flow_urgent) {
           last_avoid_time_ = this->now();
           has_avoided_ = true;
+          has_progress_anchor_ = false;
           set_state(resume_state_);
         }
         break;
@@ -582,6 +608,7 @@ private:
 
   rclcpp::Time hover_start_time_;
   rclcpp::Time last_avoid_time_;
+  rclcpp::Time avoid_enter_time_;
   rclcpp::Time last_path_time_;
   rclcpp::Time last_flow_time_;
   rclcpp::Time last_landing_target_time_;
