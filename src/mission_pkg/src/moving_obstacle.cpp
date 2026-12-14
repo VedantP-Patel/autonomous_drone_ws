@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <memory>
@@ -67,6 +68,19 @@ private:
     out.objects.push_back(obj);
   }
 
+  void add_aabb_surface(
+    int32_t id,
+    double xmin,
+    double xmax,
+    double ymin,
+    double ymax,
+    drone_interfaces::msg::TrackedObjects & out)
+  {
+    const double wx = std::clamp(drone_x_, xmin, xmax);
+    const double wy = std::clamp(drone_y_, ymin, ymax);
+    add_world_object(id, "pillar", wx, wy, 0.0, 0.0, out);
+  }
+
   void step() {
     const double t = (this->now() - start_time_).seconds();
     const double phase = std::fmod(t, 8.0);
@@ -83,6 +97,11 @@ private:
     add_world_object(102, "pillar", 2.5, 1.5, 0.0, 0.0, tracked);
     add_world_object(103, "pillar", 6.5, 1.5, 0.0, 0.0, tracked);
     add_world_object(104, "pillar", 2.5, 4.5, 0.0, 0.0, tracked);
+    // Part2.STL CAD arena structures
+    add_aabb_surface(105, 1.9, 9.2, 1.7, 8.2, tracked);
+    add_aabb_surface(106, -10.2, -3.9, 6.7, 9.4, tracked);
+    add_aabb_surface(107, -8.4, -2.5, -9.1, -2.2, tracked);
+    add_aabb_surface(108, 6.5, 7.8, -9.5, -7.4, tracked);
     tracked_pub_->publish(tracked);
   }
 

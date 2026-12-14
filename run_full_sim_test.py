@@ -201,7 +201,7 @@ def run_suite() -> int:
         check('Test 3: Resume Mission', node.behavior == 'FOLLOW_MISSION', f'behavior={node.behavior}')
 
         # Wait for Test 5: Complete Mission (diagonal corners across 25x25m arena)
-        for _ in range(150):
+        for _ in range(180):
             node.bat_pub.publish(bat)
             spin_for(node, 0.2)
 
