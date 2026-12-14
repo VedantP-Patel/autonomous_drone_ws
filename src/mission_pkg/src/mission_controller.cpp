@@ -5,6 +5,9 @@
 #include <string>
 #include <vector>
 
+#include <Eigen/Geometry>
+
+#include "angles/angles.h"
 #include "rclcpp/rclcpp.hpp"
 #include "geometry_msgs/msg/point.hpp"
 #include "geometry_msgs/msg/point_stamped.hpp"
@@ -16,14 +19,14 @@
 #include "sensor_msgs/msg/battery_state.hpp"
 #include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/string.hpp"
+#include "tf2/utils.hpp"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2_ros/transform_broadcaster.hpp"
 #include "drone_interfaces/msg/flow_status.hpp"
 #include "drone_interfaces/msg/mission_state.hpp"
 #include "drone_interfaces/msg/mono_scan.hpp"
 
 using namespace std::chrono_literals;
-
-constexpr double PI = 3.14159265358979323846;
 
 enum class MissionState {
   TAKEOFF,
@@ -98,11 +101,7 @@ public:
         current_x_ = msg.pose.pose.position.x;
         current_y_ = msg.pose.pose.position.y;
         current_z_ = msg.pose.pose.position.z;
-
-        const auto & q = msg.pose.pose.orientation;
-        const double siny_cosp = 2.0 * (q.w * q.z + q.x * q.y);
-        const double cosy_cosp = 1.0 - 2.0 * (q.y * q.y + q.z * q.z);
-        current_yaw_ = std::atan2(siny_cosp, cosy_cosp);
+        current_yaw_ = tf2::getYaw(msg.pose.pose.orientation);
 
         geometry_msgs::msg::TransformStamped tf_msg;
         tf_msg.header.stamp = this->now();
@@ -111,7 +110,7 @@ public:
         tf_msg.transform.translation.x = current_x_;
         tf_msg.transform.translation.y = current_y_;
         tf_msg.transform.translation.z = current_z_;
-        tf_msg.transform.rotation = q;
+        tf_msg.transform.rotation = msg.pose.pose.orientation;
         tf_broadcaster_->sendTransform(tf_msg);
 
         last_odom_time_ = this->now();
@@ -244,12 +243,6 @@ private:
     state_ = new_state;
   }
 
-  double normalize_angle(double angle) const {
-    while (angle > PI) angle -= 2.0 * PI;
-    while (angle < -PI) angle += 2.0 * PI;
-    return angle;
-  }
-
   void update_params() {
     params_.kp = this->get_parameter("kp").as_double();
     params_.kp_yaw = this->get_parameter("kp_yaw").as_double();
@@ -362,10 +355,10 @@ private:
   }
 
   void apply_safety_bubble(geometry_msgs::msg::TwistStamped & cmd, bool flow_fresh) const {
-    const double cos_y = std::cos(current_yaw_);
-    const double sin_y = std::sin(current_yaw_);
-    double vx_w = cmd.twist.linear.x * cos_y - cmd.twist.linear.y * sin_y;
-    double vy_w = cmd.twist.linear.x * sin_y + cmd.twist.linear.y * cos_y;
+    const Eigen::Rotation2Dd body_to_world(current_yaw_);
+    Eigen::Vector2d v_w = body_to_world * Eigen::Vector2d(cmd.twist.linear.x, cmd.twist.linear.y);
+    double vx_w = v_w.x();
+    double vy_w = v_w.y();
 
     double rep_wx = 0.0, rep_wy = 0.0;
     int local_cost = -1;
@@ -399,8 +392,9 @@ private:
       }
     }
 
-    double bx = vx_w * cos_y + vy_w * sin_y;
-    double by = -vx_w * sin_y + vy_w * cos_y;
+    const Eigen::Vector2d v_b = body_to_world.inverse() * Eigen::Vector2d(vx_w, vy_w);
+    double bx = v_b.x();
+    double by = v_b.y();
 
     double open_side = 1.0;
     const double scan_r = min_scan_front(0.50, open_side);
@@ -479,14 +473,13 @@ private:
     cmd.twist.linear.z = std::clamp(params_.kp * cz_err, -params_.max_speed, params_.max_speed);
 
     // Body FLU error
-    const double cos_y = std::cos(current_yaw_);
-    const double sin_y = std::sin(current_yaw_);
-    const double body_ex = cx_err * cos_y + cy_err * sin_y;
-    const double body_ey = -cx_err * sin_y + cy_err * cos_y;
+    const Eigen::Vector2d body_err = Eigen::Rotation2Dd(-current_yaw_) * Eigen::Vector2d(cx_err, cy_err);
+    const double body_ex = body_err.x();
+    const double body_ey = body_err.y();
 
     if (carrot_dist > 0.3) {
       const double target_yaw = std::atan2(cy_err, cx_err);
-      const double yaw_error = normalize_angle(target_yaw - current_yaw_);
+      const double yaw_error = angles::shortest_angular_distance(current_yaw_, target_yaw);
       cmd.twist.angular.z = std::clamp(
         params_.kp_yaw * yaw_error, -params_.max_yaw_rate, params_.max_yaw_rate);
 
@@ -702,8 +695,7 @@ private:
           oy *= scale;
         }
         const double oz = avoidance_offset_.z;
-        const double cos_y = std::cos(current_yaw_);
-        const double sin_y = std::sin(current_yaw_);
+        const Eigen::Rotation2Dd body_to_world(current_yaw_);
 
         const std::pair<double, double> cands[4] = {
           {ox, oy},
@@ -711,12 +703,14 @@ private:
           {0.0, -1.35 * avoid_steer_sign_},
           {-0.95, 0.45 * avoid_steer_sign_}
         };
-        double best_wx = current_x_ + (ox * cos_y - oy * sin_y);
-        double best_wy = current_y_ + (ox * sin_y + oy * cos_y);
+        const Eigen::Vector2d init_w = body_to_world * Eigen::Vector2d(ox, oy);
+        double best_wx = current_x_ + init_w.x();
+        double best_wy = current_y_ + init_w.y();
         int best_c = 101;
         for (const auto & cand : cands) {
-          const double wx = current_x_ + (cand.first * cos_y - cand.second * sin_y);
-          const double wy = current_y_ + (cand.first * sin_y + cand.second * cos_y);
+          const Eigen::Vector2d w_off = body_to_world * Eigen::Vector2d(cand.first, cand.second);
+          const double wx = current_x_ + w_off.x();
+          const double wy = current_y_ + w_off.y();
           const int c = sample_grid_cost(wx, wy);
           if (c < 0) {
             best_wx = wx;
@@ -820,7 +814,7 @@ private:
           const double dy_next = next_wp.y - current_y_;
           if (std::hypot(dx_next, dy_next) > 0.5) {
             const double next_yaw = std::atan2(dy_next, dx_next);
-            const double yaw_err = normalize_angle(next_yaw - current_yaw_);
+            const double yaw_err = angles::shortest_angular_distance(current_yaw_, next_yaw);
             cmd.twist.angular.z = std::clamp(
               params_.kp_yaw * yaw_err, -params_.max_yaw_rate, params_.max_yaw_rate);
           }

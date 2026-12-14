@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "opencv2/video/tracking.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "drone_interfaces/msg/detections.hpp"
 #include "drone_interfaces/msg/tracked_object.hpp"
@@ -81,45 +82,59 @@ std::vector<int> hungarian_assign(const std::vector<std::vector<double>> & cost)
 }
 }  // namespace
 
-// Lightweight decoupled 2D Constant-Velocity Kalman Filter per pixel coordinate axis
+// 2D Constant-Velocity Kalman Filter backed by OpenCV cv::KalmanFilter
 struct TrackKF {
-  int32_t track_id;
+  int32_t track_id = 0;
   std::string label;
-  double cx, cy;
-  double vx, vy;
-  double p_pos = 100.0;
-  double p_cov = 0.0;
-  double p_vel = 400.0;
-  rclcpp::Time last_seen;
+  double cx = 0.0, cy = 0.0;
+  double vx = 0.0, vy = 0.0;
+  rclcpp::Time last_seen{0, 0, RCL_ROS_TIME};
+  cv::KalmanFilter kf;
+
+  TrackKF() : kf(4, 2, 0, CV_64F) {}
+
+  void init(int32_t id, const std::string & lbl, double x, double y, const rclcpp::Time & ts) {
+    track_id = id;
+    label = lbl;
+    cx = x;
+    cy = y;
+    last_seen = ts;
+    kf.transitionMatrix = cv::Mat::eye(4, 4, CV_64F);
+    kf.measurementMatrix = (cv::Mat_<double>(2, 4) <<
+      1, 0, 0, 0,
+      0, 1, 0, 0);
+    cv::setIdentity(kf.measurementNoiseCov, cv::Scalar::all(36.0));
+    kf.errorCovPost = (cv::Mat_<double>(4, 4) <<
+      100, 0, 0, 0,
+      0, 100, 0, 0,
+      0, 0, 400, 0,
+      0, 0, 0, 400);
+    kf.statePost = (cv::Mat_<double>(4, 1) << x, y, 0.0, 0.0);
+  }
 
   void predict(double dt) {
     if (dt <= 0.0 || dt > 2.0) return;
-    cx += vx * dt;
-    cy += vy * dt;
-    // Standard CV covariance propagation: P = F P F^T + Q
-    const double q_pos = 25.0 * dt;
-    const double q_vel = 150.0 * dt;
-    p_pos = p_pos + 2.0 * dt * p_cov + dt * dt * p_vel + q_pos;
-    p_cov = p_cov + dt * p_vel;
-    p_vel = p_vel + q_vel;
+    kf.transitionMatrix.at<double>(0, 2) = dt;
+    kf.transitionMatrix.at<double>(1, 3) = dt;
+    kf.processNoiseCov = (cv::Mat_<double>(4, 4) <<
+      25.0 * dt, 0, 0, 0,
+      0, 25.0 * dt, 0, 0,
+      0, 0, 150.0 * dt, 0,
+      0, 0, 0, 150.0 * dt);
+    const cv::Mat pred = kf.predict();
+    cx = pred.at<double>(0);
+    cy = pred.at<double>(1);
+    vx = pred.at<double>(2);
+    vy = pred.at<double>(3);
   }
 
   void update(double meas_x, double meas_y) {
-    constexpr double r_meas = 36.0;
-    const double s = p_pos + r_meas;
-    const double k0 = p_pos / s;
-    const double k1 = p_cov / s;
-
-    cx += k0 * (meas_x - cx);
-    cy += k0 * (meas_y - cy);
-    vx += k1 * (meas_x - cx);
-    vy += k1 * (meas_y - cy);
-
-    const double new_p_pos = (1.0 - k0) * p_pos;
-    const double new_p_cov = (1.0 - k0) * p_cov;
-    p_vel = std::max(1.0, p_vel - k1 * p_cov);
-    p_pos = new_p_pos;
-    p_cov = new_p_cov;
+    cv::Mat z = (cv::Mat_<double>(2, 1) << meas_x, meas_y);
+    const cv::Mat est = kf.correct(z);
+    cx = est.at<double>(0);
+    cy = est.at<double>(1);
+    vx = est.at<double>(2);
+    vy = est.at<double>(3);
   }
 };
 
@@ -208,12 +223,8 @@ private:
       } else {
         assigned_id = next_track_id_++;
         if (next_track_id_ > 1000000) next_track_id_ = 1;
-        TrackKF created{};
-        created.track_id = assigned_id;
-        created.label = det.label;
-        created.cx = det_cx[i];
-        created.cy = det_cy[i];
-        created.last_seen = stamp;
+        TrackKF created;
+        created.init(assigned_id, det.label, det_cx[i], det_cy[i], stamp);
         tracks_.push_back(created);
       }
 

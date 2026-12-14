@@ -4,7 +4,10 @@
 #include <memory>
 #include <vector>
 
+#include <Eigen/Geometry>
+
 #include "cv_bridge/cv_bridge.hpp"
+#include "image_geometry/pinhole_camera_model.hpp"
 #include "opencv2/imgproc.hpp"
 #include "opencv2/objdetect/aruco_detector.hpp"
 #include "opencv2/video/tracking.hpp"
@@ -15,6 +18,8 @@
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/imu.hpp"
 #include "sensor_msgs/msg/range.hpp"
+#include "tf2/utils.hpp"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
 namespace {
 double median_val(std::vector<double> & v) {
@@ -51,9 +56,12 @@ public:
         if (msg.k[0] > 1.0 && msg.width > 0 && msg.height > 0) {
           const double sx = 320.0 / static_cast<double>(msg.width);
           const double sy = 240.0 / static_cast<double>(msg.height);
-          cam_fx_ = msg.k[0] * sx;
-          cam_fy_ = msg.k[4] * sy;
-          has_cam_info_ = true;
+          sensor_msgs::msg::CameraInfo ci = msg;
+          ci.width = 320;
+          ci.height = 240;
+          ci.k[0] *= sx; ci.k[2] *= sx; ci.k[4] *= sy; ci.k[5] *= sy;
+          ci.p = {ci.k[0], 0.0, ci.k[2], 0.0, 0.0, ci.k[4], ci.k[5], 0.0, 0.0, 0.0, 1.0, 0.0};
+          cam_model_.fromCameraInfo(ci);
         }
       });
 
@@ -61,10 +69,7 @@ public:
       "/odom", sensor_qos, [this](const nav_msgs::msg::Odometry & msg) {
         // Barometer / EKF2 altitude (zero LiDAR)
         baro_z_ = std::max(0.0, msg.pose.pose.position.z);
-        const auto & q = msg.pose.pose.orientation;
-        yaw_ = std::atan2(
-          2.0 * (q.w * q.z + q.x * q.y),
-          1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+        yaw_ = tf2::getYaw(msg.pose.pose.orientation);
       });
 
     imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
@@ -165,8 +170,9 @@ private:
       ? this->now()
       : rclcpp::Time(msg->header.stamp);
     const double hfov = this->get_parameter("hfov_rad").as_double();
-    const double fx = has_cam_info_ ? cam_fx_ : (gray.cols / (2.0 * std::tan(hfov * 0.5)));
-    const double fy = has_cam_info_ ? cam_fy_ : fx;
+    const bool has_cam = cam_model_.initialized() && cam_model_.fx() > 1.0;
+    const double fx = has_cam ? cam_model_.fx() : (gray.cols / (2.0 * std::tan(hfov * 0.5)));
+    const double fy = has_cam ? cam_model_.fy() : fx;
 
     detect_landing_pad(gray, stamp, fx, fy);
 
@@ -224,15 +230,16 @@ private:
         const double z_scale = std::max(this->get_parameter("min_scale_alt_m").as_double(), ref_z);
 
         // Ground image shifts opposite to drone motion
-        const double vx_body = (gated_dv / (fy * dt)) * z_scale;
-        const double vy_body = (gated_du / (fx * dt)) * z_scale;
-        const double cos_y = std::cos(yaw_);
-        const double sin_y = std::sin(yaw_);
-        const double vx_enu = vx_body * cos_y - vy_body * sin_y;
-        const double vy_enu = vx_body * sin_y + vy_body * cos_y;
+        const Eigen::Vector2d v_body(
+          (gated_dv / (fy * dt)) * z_scale,
+          (gated_du / (fx * dt)) * z_scale);
+        const Eigen::Vector2d v_enu = Eigen::Rotation2Dd(yaw_) * v_body;
 
-        est_x_ += vx_enu * dt;
-        est_y_ += vy_enu * dt;
+        est_x_ += v_enu.x() * dt;
+        est_y_ += v_enu.y() * dt;
+
+        tf2::Quaternion q_yaw;
+        q_yaw.setRPY(0.0, 0.0, yaw_);
 
         nav_msgs::msg::Odometry vo;
         vo.header.stamp = stamp;
@@ -241,10 +248,9 @@ private:
         vo.pose.pose.position.x = est_x_;
         vo.pose.pose.position.y = est_y_;
         vo.pose.pose.position.z = ref_z;
-        vo.pose.pose.orientation.z = std::sin(yaw_ * 0.5);
-        vo.pose.pose.orientation.w = std::cos(yaw_ * 0.5);
-        vo.twist.twist.linear.x = vx_enu;
-        vo.twist.twist.linear.y = vy_enu;
+        vo.pose.pose.orientation = tf2::toMsg(q_yaw);
+        vo.twist.twist.linear.x = v_enu.x();
+        vo.twist.twist.linear.y = v_enu.y();
         const double vel_var = (filtered_du.size() >= 6) ? 0.04 : 0.25;
         vo.twist.covariance[0] = vel_var;
         vo.twist.covariance[7] = vel_var;
@@ -296,9 +302,7 @@ private:
   double gyro_y_ = 0.0;
   double est_x_ = 0.0;
   double est_y_ = 0.0;
-  double cam_fx_ = 277.1;
-  double cam_fy_ = 277.1;
-  bool has_cam_info_ = false;
+  image_geometry::PinholeCameraModel cam_model_;
 };
 
 int main(int argc, char * argv[]) {

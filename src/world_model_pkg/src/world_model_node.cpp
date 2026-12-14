@@ -6,8 +6,12 @@
 #include <string>
 #include <unordered_map>
 
+#include <Eigen/Geometry>
+
 #include "rclcpp/rclcpp.hpp"
 #include "nav_msgs/msg/odometry.hpp"
+#include "tf2/utils.hpp"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "drone_interfaces/msg/tracked_objects.hpp"
 #include "drone_interfaces/msg/world_object.hpp"
 #include "drone_interfaces/msg/world_objects.hpp"
@@ -47,10 +51,7 @@ public:
       this->get_parameter("pose_topic").as_string(), 10, [this](const nav_msgs::msg::Odometry & msg) {
         drone_x_ = msg.pose.pose.position.x;
         drone_y_ = msg.pose.pose.position.y;
-        const auto & q = msg.pose.pose.orientation;
-        drone_yaw_ = std::atan2(
-          2.0 * (q.w * q.z + q.x * q.y),
-          1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+        drone_yaw_ = tf2::getYaw(msg.pose.pose.orientation);
         has_odom_ = true;
       });
 
@@ -75,8 +76,7 @@ private:
     const double max_range = this->get_parameter("max_tracked_range").as_double();
     const double fx = img_width / (2.0 * std::tan(hfov * 0.5));
     const auto now = this->now();
-    const double cos_y = std::cos(drone_yaw_);
-    const double sin_y = std::sin(drone_yaw_);
+    const Eigen::Rotation2Dd rot_enu(drone_yaw_);
 
     for (const auto & obj : msg->objects) {
       if (!std::isfinite(obj.estimated_distance) ||
@@ -88,9 +88,10 @@ private:
       const double dist = static_cast<double>(obj.estimated_distance);
       const double lateral_offset = -((obj.center_x - img_center) / fx) * dist;
 
-      // Body-local (forward=dist, left=lateral_offset) -> ENU world frame
-      const double x_world = drone_x_ + dist * cos_y - lateral_offset * sin_y;
-      const double y_world = drone_y_ + dist * sin_y + lateral_offset * cos_y;
+      // Body-local (forward=dist, left=lateral_offset) -> ENU world frame via Eigen2D
+      const Eigen::Vector2d rel_enu = rot_enu * Eigen::Vector2d(dist, lateral_offset);
+      const double x_world = drone_x_ + rel_enu.x();
+      const double y_world = drone_y_ + rel_enu.y();
 
       const bool is_static = is_static_label(obj.label);
       int32_t target_id = obj.track_id;

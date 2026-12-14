@@ -4,12 +4,16 @@
 #include <functional>
 #include <memory>
 
+#include <Eigen/Geometry>
+
 #include "rclcpp/rclcpp.hpp"
 #include "geometry_msgs/msg/point.hpp"
 #include "geometry_msgs/msg/point_stamped.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "nav_msgs/msg/path.hpp"
+#include "tf2/utils.hpp"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
 using namespace std::chrono_literals;
 
@@ -23,10 +27,7 @@ public:
     pose_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
       "/local_pose", 10, [this](const nav_msgs::msg::Odometry & msg) {
         current_pos_ = msg.pose.pose.position;
-        const auto & q = msg.pose.pose.orientation;
-        current_yaw_ = std::atan2(
-          2.0 * (q.w * q.z + q.x * q.y),
-          1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+        current_yaw_ = tf2::getYaw(msg.pose.pose.orientation);
         has_pose_ = true;
       });
 
@@ -87,22 +88,16 @@ private:
       return;
     }
 
-    // Rotate ENU world error into drone body FLU frame
-    const double cos_y = std::cos(current_yaw_);
-    const double sin_y = std::sin(current_yaw_);
-    double vx = kp * (dx * cos_y + dy * sin_y);
-    double vy = kp * (-dx * sin_y + dy * cos_y);
-    double vz = kp * dz;
-    const double speed = std::sqrt(vx * vx + vy * vy + vz * vz);
+    // Rotate ENU world error into drone body FLU frame via Eigen2D
+    const Eigen::Vector2d err_body = Eigen::Rotation2Dd(-current_yaw_) * Eigen::Vector2d(dx, dy);
+    Eigen::Vector3d vel(kp * err_body.x(), kp * err_body.y(), kp * dz);
+    const double speed = vel.norm();
     if (speed > max_speed) {
-      const double s = max_speed / speed;
-      vx *= s;
-      vy *= s;
-      vz *= s;
+      vel *= (max_speed / speed);
     }
-    cmd.twist.linear.x = vx;
-    cmd.twist.linear.y = vy;
-    cmd.twist.linear.z = vz;
+    cmd.twist.linear.x = vel.x();
+    cmd.twist.linear.y = vel.y();
+    cmd.twist.linear.z = vel.z();
     cmd_pub_->publish(cmd);
   }
 

@@ -12,6 +12,7 @@ find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(drone_interfaces REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
 
 add_executable(behavior_manager src/behavior_manager.cpp)
 target_link_libraries(behavior_manager PUBLIC
@@ -20,6 +21,7 @@ target_link_libraries(behavior_manager PUBLIC
   ${nav_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
   ${drone_interfaces_TARGETS}
+  tf2_geometry_msgs::tf2_geometry_msgs
 )
 
 add_executable(avoidance_planner src/avoidance_planner.cpp)

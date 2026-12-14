@@ -2,9 +2,12 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <Eigen/Geometry>
 #include "rclcpp/rclcpp.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
 #include "nav_msgs/msg/odometry.hpp"
+#include "tf2/LinearMath/Quaternion.hpp"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
 using namespace std::chrono_literals;
 
@@ -22,12 +25,14 @@ public:
 
     timer_ = this->create_wall_timer(20ms, [this]() {
       const double dt = 0.02;  // 50 Hz
-      const double cos_y = std::cos(yaw_);
-      const double sin_y = std::sin(yaw_);
-      x_ += (vx_ * cos_y - vy_ * sin_y) * dt;
-      y_ += (vx_ * sin_y + vy_ * cos_y) * dt;
+      const Eigen::Vector2d vel_enu = Eigen::Rotation2Dd(yaw_) * Eigen::Vector2d(vx_, vy_);
+      x_ += vel_enu.x() * dt;
+      y_ += vel_enu.y() * dt;
       z_ = std::max(0.0, z_ + vz_ * dt);  // Ground floor at z = 0
       yaw_ += vyaw_ * dt;
+
+      tf2::Quaternion q;
+      q.setRPY(0.0, 0.0, yaw_);
 
       auto odom = nav_msgs::msg::Odometry();
       odom.header.stamp = this->now();
@@ -35,8 +40,7 @@ public:
       odom.pose.pose.position.x = x_;
       odom.pose.pose.position.y = y_;
       odom.pose.pose.position.z = z_;
-      odom.pose.pose.orientation.z = std::sin(yaw_ / 2.0);
-      odom.pose.pose.orientation.w = std::cos(yaw_ / 2.0);
+      odom.pose.pose.orientation = tf2::toMsg(q);
       odom_pub_->publish(odom);
     });
   }

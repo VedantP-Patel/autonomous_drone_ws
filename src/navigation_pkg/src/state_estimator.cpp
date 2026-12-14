@@ -5,19 +5,13 @@
 #include <memory>
 
 #include "rclcpp/rclcpp.hpp"
+#include "angles/angles.h"
 #include "nav_msgs/msg/odometry.hpp"
 #include "sensor_msgs/msg/imu.hpp"
+#include "tf2/LinearMath/Matrix3x3.hpp"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
 using namespace std::chrono_literals;
-
-namespace {
-double normalize_angle(double a) {
-  constexpr double kPi = 3.14159265358979323846;
-  while (a > kPi) a -= 2.0 * kPi;
-  while (a < -kPi) a += 2.0 * kPi;
-  return a;
-}
-}  // namespace
 
 class StateEstimator : public rclcpp::Node {
 public:
@@ -33,17 +27,9 @@ public:
         vy_ = msg.twist.twist.linear.y;
         vz_ = msg.twist.twist.linear.z;
 
-        const auto & q = msg.pose.pose.orientation;
-        roll_ = std::atan2(
-          2.0 * (q.w * q.x + q.y * q.z),
-          1.0 - 2.0 * (q.x * q.x + q.y * q.y));
-        const double sinp = 2.0 * (q.w * q.y - q.z * q.x);
-        pitch_ = (std::abs(sinp) >= 1.0)
-          ? std::copysign(1.5707963267948966, sinp)
-          : std::asin(sinp);
-        yaw_ = std::atan2(
-          2.0 * (q.w * q.z + q.x * q.y),
-          1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+        tf2::Quaternion q;
+        tf2::fromMsg(msg.pose.pose.orientation, q);
+        tf2::Matrix3x3(q).getRPY(roll_, pitch_, yaw_);
         has_odom_ = true;
       });
 
@@ -59,21 +45,14 @@ public:
 
     imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
       "/imu/data", rclcpp::SensorDataQoS(), [this](const sensor_msgs::msg::Imu & msg) {
-        const auto & q = msg.orientation;
-        imu_roll_ = std::atan2(
-          2.0 * (q.w * q.x + q.y * q.z),
-          1.0 - 2.0 * (q.x * q.x + q.y * q.y));
-        const double sinp = 2.0 * (q.w * q.y - q.z * q.x);
-        imu_pitch_ = (std::abs(sinp) >= 1.0)
-          ? std::copysign(1.5707963267948966, sinp)
-          : std::asin(sinp);
-        const double raw_yaw = std::atan2(
-          2.0 * (q.w * q.z + q.x * q.y),
-          1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+        tf2::Quaternion q;
+        tf2::fromMsg(msg.orientation, q);
+        double raw_yaw = 0.0;
+        tf2::Matrix3x3(q).getRPY(imu_roll_, imu_pitch_, raw_yaw);
         if (!has_imu_ && has_odom_) {
-          imu_yaw_offset_ = normalize_angle(yaw_ - raw_yaw);
+          imu_yaw_offset_ = angles::shortest_angular_distance(raw_yaw, yaw_);
         }
-        imu_yaw_ = normalize_angle(raw_yaw + imu_yaw_offset_);
+        imu_yaw_ = angles::normalize_angle(raw_yaw + imu_yaw_offset_);
         has_imu_ = true;
       });
 
@@ -93,9 +72,8 @@ private:
     const double active_pitch = has_imu_ ? imu_pitch_ : pitch_;
     const double active_yaw = has_imu_ ? imu_yaw_ : yaw_;
 
-    const double cy = std::cos(active_yaw * 0.5), sy = std::sin(active_yaw * 0.5);
-    const double cp = std::cos(active_pitch * 0.5), sp = std::sin(active_pitch * 0.5);
-    const double cr = std::cos(active_roll * 0.5), sr = std::sin(active_roll * 0.5);
+    tf2::Quaternion q_out;
+    q_out.setRPY(active_roll, active_pitch, active_yaw);
 
     nav_msgs::msg::Odometry out;
     out.header.stamp = this->now();
@@ -104,10 +82,7 @@ private:
     out.pose.pose.position.x = x_;
     out.pose.pose.position.y = y_;
     out.pose.pose.position.z = z_;
-    out.pose.pose.orientation.w = cr * cp * cy + sr * sp * sy;
-    out.pose.pose.orientation.x = sr * cp * cy - cr * sp * sy;
-    out.pose.pose.orientation.y = cr * sp * cy + sr * cp * sy;
-    out.pose.pose.orientation.z = cr * cp * sy - sr * sp * cy;
+    out.pose.pose.orientation = tf2::toMsg(q_out);
     out.twist.twist.linear.x = vx_;
     out.twist.twist.linear.y = vy_;
     out.twist.twist.linear.z = vz_;

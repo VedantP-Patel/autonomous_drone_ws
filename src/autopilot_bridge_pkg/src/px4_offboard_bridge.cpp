@@ -5,6 +5,9 @@
 #include <limits>
 #include <memory>
 
+#include <Eigen/Geometry>
+
+#include "angles/angles.h"
 #include "rclcpp/rclcpp.hpp"
 #include "geometry_msgs/msg/point_stamped.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
@@ -12,6 +15,10 @@
 #include "sensor_msgs/msg/battery_state.hpp"
 #include "sensor_msgs/msg/range.hpp"
 #include "std_msgs/msg/bool.hpp"
+#include "tf2/LinearMath/Matrix3x3.hpp"
+#include "tf2/LinearMath/Quaternion.hpp"
+#include "tf2/utils.hpp"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "drone_interfaces/msg/mono_scan.hpp"
 
 #include "px4_msgs/msg/battery_status.hpp"
@@ -31,10 +38,6 @@
 #include "px4_msgs/msg/vehicle_odometry.hpp"
 
 using namespace std::chrono_literals;
-
-namespace {
-constexpr double kPi = 3.14159265358979323846;
-}
 
 class Px4OffboardBridge : public rclcpp::Node {
 public:
@@ -71,11 +74,13 @@ public:
         odom.pose.pose.position.z = -msg.position[2];
 
         // Extract NED yaw from FRD->NED quaternion (w, x, y, z)
-        const double w = msg.q[0], x = msg.q[1], y = msg.q[2], z = msg.q[3];
-        const double yaw_ned = std::atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z));
-        enu_yaw_ = (kPi * 0.5) - yaw_ned;
-        odom.pose.pose.orientation.z = std::sin(enu_yaw_ * 0.5);
-        odom.pose.pose.orientation.w = std::cos(enu_yaw_ * 0.5);
+        const tf2::Quaternion q_ned(msg.q[1], msg.q[2], msg.q[3], msg.q[0]);
+        double r_n = 0.0, p_n = 0.0, yaw_ned = 0.0;
+        tf2::Matrix3x3(q_ned).getRPY(r_n, p_n, yaw_ned);
+        enu_yaw_ = angles::from_degrees(90.0) - yaw_ned;
+        tf2::Quaternion q_enu;
+        q_enu.setRPY(0.0, 0.0, enu_yaw_);
+        odom.pose.pose.orientation = tf2::toMsg(q_enu);
 
         odom.twist.twist.linear.x = msg.velocity[1];
         odom.twist.twist.linear.y = msg.velocity[0];
@@ -110,7 +115,6 @@ public:
         }
         const auto & p = msg.pose.pose.position;
         const auto & v = msg.twist.twist.linear;
-        const auto & q = msg.pose.pose.orientation;
         if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
             !std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z))
         {
@@ -126,12 +130,14 @@ public:
           static_cast<float>(p.x),
           static_cast<float>(-p.z)
         };
-        const double yaw_enu = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-        const double yaw_ned = (kPi * 0.5) - yaw_enu;
+        const double yaw_enu = tf2::getYaw(msg.pose.pose.orientation);
+        const double yaw_ned = angles::from_degrees(90.0) - yaw_enu;
         if (std::isfinite(yaw_ned)) {
+          tf2::Quaternion q_ned;
+          q_ned.setRPY(0.0, 0.0, yaw_ned);
           vo.q = {
-            static_cast<float>(std::cos(yaw_ned * 0.5)), 0.0f, 0.0f,
-            static_cast<float>(std::sin(yaw_ned * 0.5))
+            static_cast<float>(q_ned.w()), static_cast<float>(q_ned.x()),
+            static_cast<float>(q_ned.y()), static_cast<float>(q_ned.z())
           };
         } else {
           vo.q = {1.0f, 0.0f, 0.0f, 0.0f};
@@ -169,7 +175,7 @@ public:
           if (!std::isfinite(r) || r <= 0.1f) continue;
           // FLU azimuth (+left) -> FRD clockwise bearing (-flu) wrapped [0, 360)
           const double az_flu = msg.angle_min + (static_cast<double>(k) + 0.5) * msg.angle_increment;
-          double deg = -az_flu * (180.0 / kPi);
+          double deg = -angles::to_degrees(az_flu);
           while (deg < 0.0) deg += 360.0;
           while (deg >= 360.0) deg -= 360.0;
           const size_t bin = static_cast<size_t>(deg / 5.0) % 72;
@@ -273,18 +279,15 @@ private:
     const double timeout = this->get_parameter("cmd_timeout_sec").as_double();
     if (has_cmd_ && (this->now() - last_cmd_time_).seconds() <= timeout) {
       // Body FLU -> ENU -> PX4 NED
-      const double cos_y = std::cos(enu_yaw_);
-      const double sin_y = std::sin(enu_yaw_);
       const double bx = std::isfinite(last_cmd_.twist.linear.x) ? last_cmd_.twist.linear.x : 0.0;
       const double by = std::isfinite(last_cmd_.twist.linear.y) ? last_cmd_.twist.linear.y : 0.0;
       const double bz = std::isfinite(last_cmd_.twist.linear.z) ? last_cmd_.twist.linear.z : 0.0;
       const double wz = std::isfinite(last_cmd_.twist.angular.z) ? last_cmd_.twist.angular.z : 0.0;
-      const double vx_enu = bx * cos_y - by * sin_y;
-      const double vy_enu = bx * sin_y + by * cos_y;
+      const Eigen::Vector2d enu_v = Eigen::Rotation2Dd(enu_yaw_) * Eigen::Vector2d(bx, by);
       sp.velocity = {
-        static_cast<float>(std::clamp(vy_enu, -10.0, 10.0)),   // North
-        static_cast<float>(std::clamp(vx_enu, -10.0, 10.0)),   // East
-        static_cast<float>(std::clamp(-bz, -5.0, 5.0))         // Down
+        static_cast<float>(std::clamp(enu_v.y(), -10.0, 10.0)),   // North
+        static_cast<float>(std::clamp(enu_v.x(), -10.0, 10.0)),   // East
+        static_cast<float>(std::clamp(-bz, -5.0, 5.0))            // Down
       };
       sp.yaw = nan;
       sp.yawspeed = static_cast<float>(std::clamp(-wz, -3.0, 3.0));

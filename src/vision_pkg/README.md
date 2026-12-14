@@ -17,7 +17,7 @@ Dual-monocular RGB perception pipeline for both Gazebo Sim (`gazebo_color_mode:=
 ### 3. `detector_node` (`src/detector_node.cpp`)
 - **Subscribes:** `/camera/front/image_raw`, `/camera/front/camera_info`, `/imu/data`, `/odom`, `/flow_mono_scan`
 - **Publishes:** `/detections` (`drone_interfaces::msg::Detections`), `/mono_scan` (`drone_interfaces::msg::MonoScan`, 24 rays at `10 Hz`)
-- **Behavior:** Runs an async `depth=1` worker thread (joined cleanly on shutdown) so Pi 4B CPU inference never stalls ROS callbacks, undistorts real-lens frames via `CameraInfo` (`cv::initUndistortRectifyMap`), runs Sobel-augmented rolling-baseline floor-seam segmentation alongside `YOLO11n` / optional `Depth` ONNX / widened sunlit `gazebo_color_mode` (`S >= 2, V <= 212` with sky mask), and builds `/mono_scan` with lower-FOV clipping awareness.
+- **Behavior:** Runs an async `depth=1` worker thread (joined cleanly on shutdown) so Pi 4B CPU inference never stalls ROS callbacks, undistorts real-lens frames via `image_geometry::PinholeCameraModel::rectifyImage()`, runs Sobel-augmented rolling-baseline floor-seam segmentation alongside `YOLO11n` / optional `Depth` ONNX / widened sunlit `gazebo_color_mode` (`S >= 2, V <= 212` with sky mask), and builds `/mono_scan` with lower-FOV clipping awareness.
 - **Parameters:** `detection_fps` (`10.0`), `model_path` (optional `YOLO11n` `.onnx`), `depth_model_path` (optional `MiDaS`/`Depth-Anything` `.onnx` scaled online), `gazebo_color_mode` (`true` in Gazebo, `false` on real hardware).
 
 ### 4. `obstacle_manager` (`src/obstacle_manager.cpp`)

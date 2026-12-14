@@ -70,7 +70,7 @@ Start by confirming you understand these rules, giving me a 5-bullet big-picture
 21. `src/planning_pkg/src/behavior_manager.cpp` & `avoidance_planner.cpp` — ESDF-corridor validated behavior arbitration.
 22. `src/planning_pkg/src/path_planner.cpp` — 10 Hz ESDF-weighted A\* (`esdf_weight=0.18`), snapped lethal-goal preservation + Uniform Cubic B-Spline smoother → `/planned_path`.
 23. `src/world_model_pkg/src/world_model_node.cpp` — 8s range-capped static wall persistence & dynamic prediction.
-24. `src/world_model_pkg/src/occupancy_manager.cpp` — Pose-synchronized 120×120 multi-frame Log-Odds Bresenham raycaster + OpenCV ESDF + 3-tier RViz `/occupancy_markers`.
+24. `src/world_model_pkg/src/occupancy_manager.cpp` — Pose-synchronized 120×120 multi-frame Log-Odds (`cv::LineIterator`) raycaster + OpenCV ESDF + 3-tier RViz `/occupancy_markers`.
 
 ### Phase 7 — Hardware Bridges, Launch, RViz2 & End-to-End Tests
 25. `src/autopilot_bridge_pkg/src/px4_offboard_bridge.cpp`, `ardupilot_mavros_bridge.cpp`, `firmware/esp32_microros/esp32_microros.ino`.

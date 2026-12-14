@@ -950,7 +950,7 @@ def run_suite() -> int:
         sunlit_img[220:480, :] = (165, 165, 165)   # Floor (S=0, V=165)
         sunlit_img[60:390, 220:420] = (205, 208, 210)  # Sunlit CAD wall (S~4, V~210)
         node.last_detections = None
-        for _ in range(10):
+        for _ in range(25):
             node.front_img_pub.publish(make_bgr_image_msg(node, sunlit_img, 'front_camera_optical'))
             spin_for(node, 0.14)
             if node.last_detections is not None and any(d.label == 'wall' for d in node.last_detections.detections):

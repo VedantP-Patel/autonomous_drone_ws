@@ -5,9 +5,12 @@
 #include <unordered_map>
 
 #include "rclcpp/rclcpp.hpp"
+#include "image_geometry/pinhole_camera_model.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "sensor_msgs/msg/camera_info.hpp"
 #include "sensor_msgs/msg/imu.hpp"
+#include "tf2/LinearMath/Matrix3x3.hpp"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "drone_interfaces/msg/tracked_objects.hpp"
 
 struct HeightHistory {
@@ -41,11 +44,11 @@ public:
 
     imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
       "/imu/data", sensor_qos, [this](const sensor_msgs::msg::Imu & msg) {
-        const auto & q = msg.orientation;
-        const double sinp = 2.0 * (q.w * q.y - q.z * q.x);
-        pitch_rad_ = (std::abs(sinp) >= 1.0)
-          ? std::copysign(1.5707963, sinp)
-          : std::asin(sinp);
+        tf2::Quaternion q;
+        tf2::fromMsg(msg.orientation, q);
+        double roll = 0.0, pitch = 0.0, yaw = 0.0;
+        tf2::Matrix3x3(q).getRPY(roll, pitch, yaw);
+        pitch_rad_ = pitch;
         has_imu_ = true;
       });
 
@@ -53,9 +56,13 @@ public:
       "/camera/front/camera_info", sensor_qos,
       [this](const sensor_msgs::msg::CameraInfo & msg) {
         if (msg.k[4] > 1.0) {
-          cam_fy_ = msg.k[4];
-          cam_cy_ = msg.k[5];
-          has_cam_info_ = true;
+          sensor_msgs::msg::CameraInfo ci = msg;
+          if (ci.p[0] <= 1.0) {
+            ci.p = {ci.k[0], ci.k[1], ci.k[2], 0.0,
+                    ci.k[3], ci.k[4], ci.k[5], 0.0,
+                    ci.k[6], ci.k[7], ci.k[8], 0.0};
+          }
+          cam_model_.fromCameraInfo(ci);
         }
       });
 
@@ -75,9 +82,18 @@ private:
     const double img_w = this->get_parameter("image_width").as_double();
     const double img_h = this->get_parameter("image_height").as_double();
     const double hfov = this->get_parameter("hfov_rad").as_double();
-    const double fy = has_cam_info_ ? cam_fy_ : (img_w / (2.0 * std::tan(hfov * 0.5)));
-    const double cy = has_cam_info_ ? cam_cy_ : (img_h * 0.5);
+    const bool has_cam = cam_model_.initialized() && cam_model_.fy() > 1.0;
+    const double fy = has_cam ? cam_model_.fy() : (img_w / (2.0 * std::tan(hfov * 0.5)));
+    const double cx = has_cam ? cam_model_.cx() : (img_w * 0.5);
+    const double cy = has_cam ? cam_model_.cy() : (img_h * 0.5);
     const double horizon_y = cy - fy * std::tan(has_imu_ ? pitch_rad_ : 0.0);
+    const auto ray_slope = [&](double y_px) {
+      if (has_cam) {
+        const cv::Point3d ray = cam_model_.projectPixelTo3dRay(cv::Point2d(cx, y_px));
+        return std::atan2(ray.y, ray.z);
+      }
+      return std::atan((y_px - cy) / fy);
+    };
     const auto now = this->now();
 
     auto out_msg = *msg;
@@ -89,7 +105,7 @@ private:
           const double y_bot = static_cast<double>(obj.y + obj.height);
           if (y_bot >= img_h - 14) {
             // Floor contact lies BELOW camera VFOV: bottom-edge IPM is an upper bound (never assume 0.85m for tall 10m walls)
-            const double depress_bot = (has_imu_ ? pitch_rad_ : 0.0) + std::atan((y_bot - cy) / fy);
+            const double depress_bot = (has_imu_ ? pitch_rad_ : 0.0) + ray_slope(y_bot);
             const double fov_bound = (has_odom_ && drone_z_ > 0.45 && depress_bot > 0.055)
               ? std::clamp(drone_z_ / std::tan(depress_bot), min_distance, 25.0)
               : 25.0;
@@ -100,7 +116,7 @@ private:
             if (y_bot <= horizon_y + 24.0) {
               distance = 25.0;  // Horizon-grazing distant background wall (>12m)
             } else {
-              const double depress = (has_imu_ ? pitch_rad_ : 0.0) + std::atan((y_bot - cy) / fy);
+              const double depress = (has_imu_ ? pitch_rad_ : 0.0) + ray_slope(y_bot);
               distance = (depress > 0.055)
                 ? std::clamp(drone_z_ / std::tan(depress), min_distance, 25.0)
                 : 25.0;
@@ -164,13 +180,11 @@ private:
   rclcpp::Publisher<drone_interfaces::msg::TrackedObjects>::SharedPtr enriched_pub_;
   std::unordered_map<int32_t, HeightHistory> prev_heights_;
 
+  image_geometry::PinholeCameraModel cam_model_;
   double drone_z_ = 2.0;
   double pitch_rad_ = 0.0;
-  double cam_fy_ = 554.3;
-  double cam_cy_ = 240.0;
   bool has_odom_ = false;
   bool has_imu_ = false;
-  bool has_cam_info_ = false;
 };
 
 int main(int argc, char * argv[]) {

@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "cv_bridge/cv_bridge.hpp"
-#include "opencv2/calib3d.hpp"
+#include "image_geometry/pinhole_camera_model.hpp"
 #include "opencv2/dnn.hpp"
 #include "opencv2/imgproc.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -19,6 +19,8 @@
 #include "sensor_msgs/msg/camera_info.hpp"
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/imu.hpp"
+#include "tf2/LinearMath/Matrix3x3.hpp"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "drone_interfaces/msg/detection.hpp"
 #include "drone_interfaces/msg/detections.hpp"
 #include "drone_interfaces/msg/mono_scan.hpp"
@@ -92,11 +94,10 @@ public:
 
     imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
       "/imu/data", sensor_qos, [this](const sensor_msgs::msg::Imu & msg) {
-        const auto & q = msg.orientation;
-        const double sinp = 2.0 * (q.w * q.y - q.z * q.x);
-        const double p = (std::abs(sinp) >= 1.0)
-          ? std::copysign(1.5707963, sinp)
-          : std::asin(sinp);
+        tf2::Quaternion q;
+        tf2::fromMsg(msg.orientation, q);
+        double r = 0.0, p = 0.0, y = 0.0;
+        tf2::Matrix3x3(q).getRPY(r, p, y);
         std::lock_guard<std::mutex> lock(state_mutex_);
         pitch_rad_ = p;
         has_imu_ = true;
@@ -146,33 +147,14 @@ private:
     if (msg->k[0] <= 1.0 || msg->k[4] <= 1.0 || msg->width == 0 || msg->height == 0) {
       return;
     }
+    sensor_msgs::msg::CameraInfo ci = *msg;
+    if (ci.p[0] <= 1.0) {
+      ci.p = {ci.k[0], ci.k[1], ci.k[2], 0.0,
+              ci.k[3], ci.k[4], ci.k[5], 0.0,
+              ci.k[6], ci.k[7], ci.k[8], 0.0};
+    }
     std::lock_guard<std::mutex> lock(state_mutex_);
-    cam_fx_ = msg->k[0];
-    cam_fy_ = msg->k[4];
-    cam_cx_ = msg->k[2];
-    cam_cy_ = msg->k[5];
-    has_cam_info_ = true;
-
-    bool has_dist = false;
-    for (double d : msg->d) {
-      if (std::abs(d) > 1e-6) {
-        has_dist = true;
-        break;
-      }
-    }
-    if (has_dist && (!has_undistort_ || undist_w_ != static_cast<int>(msg->width) || undist_h_ != static_cast<int>(msg->height))) {
-      cv::Mat K = (cv::Mat_<double>(3, 3) << msg->k[0], 0.0, msg->k[2], 0.0, msg->k[4], msg->k[5], 0.0, 0.0, 1.0);
-      cv::Mat D(1, static_cast<int>(msg->d.size()), CV_64F);
-      for (size_t i = 0; i < msg->d.size(); ++i) {
-        D.at<double>(0, static_cast<int>(i)) = msg->d[i];
-      }
-      cv::initUndistortRectifyMap(
-        K, D, cv::Mat(), K, cv::Size(static_cast<int>(msg->width), static_cast<int>(msg->height)),
-        CV_16SC2, map1_, map2_);
-      undist_w_ = static_cast<int>(msg->width);
-      undist_h_ = static_cast<int>(msg->height);
-      has_undistort_ = true;
-    }
+    cam_model_.fromCameraInfo(ci);
   }
 
   void detect_color_contours(
@@ -719,11 +701,7 @@ private:
   }
 
   void process_frame(cv::Mat frame, const builtin_interfaces::msg::Time & stamp) {
-    bool use_undistort = false;
-    int u_w = 0, u_h = 0;
-    cv::Mat m1, m2;
-    bool use_cam = false;
-    double fx = 554.3, fy = 554.3, cx = 320.0, cy = 240.0;
+    image_geometry::PinholeCameraModel cam_snap;
     double pitch_snapshot = 0.0;
     double z_snapshot = 2.0;
     bool odom_snapshot = false;
@@ -732,18 +710,7 @@ private:
 
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
-      use_undistort = has_undistort_;
-      u_w = undist_w_;
-      u_h = undist_h_;
-      if (use_undistort) {
-        m1 = map1_;
-        m2 = map2_;
-      }
-      use_cam = has_cam_info_;
-      fx = cam_fx_;
-      fy = cam_fy_;
-      cx = cam_cx_;
-      cy = cam_cy_;
+      cam_snap = cam_model_;
       pitch_snapshot = pitch_rad_;
       z_snapshot = drone_z_;
       odom_snapshot = has_odom_;
@@ -756,19 +723,22 @@ private:
     latest_flow_scan_ = flow_scan_snapshot;
     last_flow_scan_time_ = flow_scan_time_snapshot;
 
-    if (use_undistort && frame.cols == u_w && frame.rows == u_h) {
+    const bool use_cam = cam_snap.initialized() && cam_snap.fx() > 1.0;
+    if (use_cam &&
+        frame.size() == cam_snap.fullResolution() &&
+        !cam_snap.distortionCoeffs().empty() &&
+        cv::norm(cam_snap.distortionCoeffs(), cv::NORM_INF) > 1e-6)
+    {
       cv::Mat undist;
-      cv::remap(frame, undist, m1, m2, cv::INTER_LINEAR);
+      cam_snap.rectifyImage(frame, undist);
       frame = undist;
     }
 
     const double hfov = this->get_parameter("hfov_rad").as_double();
-    if (!use_cam) {
-      fx = frame.cols / (2.0 * std::tan(hfov * 0.5));
-      fy = fx;
-      cx = frame.cols * 0.5;
-      cy = frame.rows * 0.5;
-    }
+    const double fx = use_cam ? cam_snap.fx() : (frame.cols / (2.0 * std::tan(hfov * 0.5)));
+    const double fy = use_cam ? cam_snap.fy() : fx;
+    const double cx = use_cam ? cam_snap.cx() : (frame.cols * 0.5);
+    const double cy = use_cam ? cam_snap.cy() : (frame.rows * 0.5);
     const int horizon_y = std::clamp(
       static_cast<int>(std::round(cy - fy * std::tan(pitch_snapshot))),
       40, std::max(41, frame.rows - 40));
@@ -827,11 +797,7 @@ private:
   bool has_floor_ref_ = false;
   cv::dnn::Net net_;
   cv::dnn::Net depth_net_;
-  cv::Mat map1_, map2_;
-  int undist_w_ = 0, undist_h_ = 0;
-  bool has_undistort_ = false;
-  bool has_cam_info_ = false;
-  double cam_fx_ = 554.3, cam_fy_ = 554.3, cam_cx_ = 320.0, cam_cy_ = 240.0;
+  image_geometry::PinholeCameraModel cam_model_;
   bool has_dnn_ = false;
   bool has_depth_dnn_ = false;
   bool has_imu_ = false;

@@ -14,6 +14,10 @@ find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(drone_interfaces REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
+find_package(angles REQUIRED)
+find_package(image_geometry REQUIRED)
+find_package(Eigen3 REQUIRED)
 
 add_executable(camera_node src/camera_node.cpp)
 target_link_libraries(camera_node PUBLIC
@@ -29,6 +33,8 @@ target_link_libraries(detector_node PUBLIC
   ${nav_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
   ${drone_interfaces_TARGETS}
+  tf2_geometry_msgs::tf2_geometry_msgs
+  image_geometry::image_geometry
 )
 
 add_executable(front_flow_node src/front_flow_node.cpp)
@@ -40,6 +46,10 @@ target_link_libraries(front_flow_node PUBLIC
   ${sensor_msgs_TARGETS}
   ${std_msgs_TARGETS}
   ${drone_interfaces_TARGETS}
+  tf2_geometry_msgs::tf2_geometry_msgs
+  angles::angles
+  image_geometry::image_geometry
+  Eigen3::Eigen
 )
 
 add_executable(downward_vision_node src/downward_vision_node.cpp)
@@ -50,6 +60,9 @@ target_link_libraries(downward_vision_node PUBLIC
   ${geometry_msgs_TARGETS}
   ${nav_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
+  tf2_geometry_msgs::tf2_geometry_msgs
+  image_geometry::image_geometry
+  Eigen3::Eigen
 )
 
 add_executable(obstacle_manager src/obstacle_manager.cpp)

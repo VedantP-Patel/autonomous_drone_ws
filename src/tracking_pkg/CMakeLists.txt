@@ -10,10 +10,12 @@ find_package(rclcpp REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(drone_interfaces REQUIRED)
+find_package(OpenCV REQUIRED)
 
 add_executable(tracker_node src/tracker_node.cpp)
 target_link_libraries(tracker_node PUBLIC
   rclcpp::rclcpp
+  ${OpenCV_LIBRARIES}
   ${drone_interfaces_TARGETS}
 )
 

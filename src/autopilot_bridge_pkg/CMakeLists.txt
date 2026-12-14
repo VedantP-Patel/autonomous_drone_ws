@@ -13,6 +13,9 @@ find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(mavros_msgs REQUIRED)
 find_package(drone_interfaces REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
+find_package(angles REQUIRED)
+find_package(Eigen3 REQUIRED)
 find_package(px4_msgs QUIET)
 
 add_executable(ardupilot_mavros_bridge src/ardupilot_mavros_bridge.cpp)
@@ -24,6 +27,8 @@ target_link_libraries(ardupilot_mavros_bridge PUBLIC
   ${std_msgs_TARGETS}
   ${mavros_msgs_TARGETS}
   ${drone_interfaces_TARGETS}
+  tf2_geometry_msgs::tf2_geometry_msgs
+  Eigen3::Eigen
 )
 
 install(TARGETS ardupilot_mavros_bridge
@@ -41,6 +46,9 @@ if(px4_msgs_FOUND)
     ${std_msgs_TARGETS}
     ${drone_interfaces_TARGETS}
     ${px4_msgs_TARGETS}
+    tf2_geometry_msgs::tf2_geometry_msgs
+    angles::angles
+    Eigen3::Eigen
   )
   install(TARGETS px4_offboard_bridge
     DESTINATION lib/${PROJECT_NAME}

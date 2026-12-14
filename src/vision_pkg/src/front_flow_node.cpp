@@ -4,8 +4,11 @@
 #include <memory>
 #include <vector>
 
+#include <Eigen/Geometry>
+
+#include "angles/angles.h"
 #include "cv_bridge/cv_bridge.hpp"
-#include "opencv2/calib3d.hpp"
+#include "image_geometry/pinhole_camera_model.hpp"
 #include "opencv2/imgproc.hpp"
 #include "opencv2/video/tracking.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -13,6 +16,9 @@
 #include "sensor_msgs/msg/camera_info.hpp"
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/imu.hpp"
+#include "tf2/LinearMath/Matrix3x3.hpp"
+#include "tf2/utils.hpp"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "drone_interfaces/msg/flow_status.hpp"
 #include "drone_interfaces/msg/mono_scan.hpp"
 
@@ -51,11 +57,12 @@ public:
         if (msg.k[0] > 1.0 && msg.width > 0 && msg.height > 0) {
           const double sx = 320.0 / static_cast<double>(msg.width);
           const double sy = 240.0 / static_cast<double>(msg.height);
-          cam_fx_ = msg.k[0] * sx;
-          cam_fy_ = msg.k[4] * sy;
-          cam_cx_ = msg.k[2] * sx;
-          cam_cy_ = msg.k[5] * sy;
-          has_cam_info_ = true;
+          sensor_msgs::msg::CameraInfo ci = msg;
+          ci.width = 320;
+          ci.height = 240;
+          ci.k[0] *= sx; ci.k[2] *= sx; ci.k[4] *= sy; ci.k[5] *= sy;
+          ci.p = {ci.k[0], 0.0, ci.k[2], 0.0, 0.0, ci.k[4], ci.k[5], 0.0, 0.0, 0.0, 1.0, 0.0};
+          cam_model_.fromCameraInfo(ci);
         }
       });
 
@@ -64,22 +71,17 @@ public:
         gyro_x_ = msg.angular_velocity.x;
         gyro_y_ = msg.angular_velocity.y;
         gyro_z_ = msg.angular_velocity.z;
-        const auto & q = msg.orientation;
-        const double sinp = 2.0 * (q.w * q.y - q.z * q.x);
-        pitch_rad_ = (std::abs(sinp) >= 1.0)
-          ? std::copysign(1.5707963, sinp)
-          : std::asin(sinp);
+        tf2::Quaternion q;
+        tf2::fromMsg(msg.orientation, q);
+        double r = 0.0, p = 0.0, y = 0.0;
+        tf2::Matrix3x3(q).getRPY(r, p, y);
+        pitch_rad_ = p;
         has_imu_ = true;
       });
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
       "/odom", sensor_qos, [this](const nav_msgs::msg::Odometry & msg) {
-        const auto & q = msg.pose.pose.orientation;
-        const double yaw = std::atan2(
-          2.0 * (q.w * q.z + q.x * q.y),
-          1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-        const double cos_y = std::cos(yaw);
-        const double sin_y = std::sin(yaw);
+        const double yaw = tf2::getYaw(msg.pose.pose.orientation);
 
         const rclcpp::Time stamp(msg.header.stamp);
         if (has_odom_pos_) {
@@ -99,15 +101,13 @@ public:
               ? msg.twist.twist.linear.z : vz_fd;
 
             // Body FLU velocities
-            v_fwd_ = vx_w * cos_y + vy_w * sin_y;
-            v_left_ = -vx_w * sin_y + vy_w * cos_y;
+            const Eigen::Vector2d v_body = Eigen::Rotation2Dd(-yaw) * Eigen::Vector2d(vx_w, vy_w);
+            v_fwd_ = v_body.x();
+            v_left_ = v_body.y();
             v_up_ = vz_w;
 
             if (!has_imu_) {
-              double dyaw = yaw - prev_yaw_;
-              while (dyaw > 3.141592653589793) dyaw -= 2.0 * 3.141592653589793;
-              while (dyaw < -3.141592653589793) dyaw += 2.0 * 3.141592653589793;
-              gyro_z_ = dyaw / dt;
+              gyro_z_ = angles::shortest_angular_distance(prev_yaw_, yaw) / dt;
             }
           }
         }
@@ -233,10 +233,11 @@ private:
       prev_gray_, gray, prev_pts, next_pts, status, err,
       cv::Size(19, 19), 3);
 
-    const double fx = has_cam_info_ ? cam_fx_ : (320.0 / (2.0 * std::tan(hfov * 0.5)));
-    const double fy = has_cam_info_ ? cam_fy_ : fx;
-    const double cx = has_cam_info_ ? cam_cx_ : 160.0;
-    const double cy = has_cam_info_ ? cam_cy_ : 120.0;
+    const bool has_cam = cam_model_.initialized() && cam_model_.fx() > 1.0;
+    const double fx = has_cam ? cam_model_.fx() : (320.0 / (2.0 * std::tan(hfov * 0.5)));
+    const double fy = has_cam ? cam_model_.fy() : fx;
+    const double cx = has_cam ? cam_model_.cx() : 160.0;
+    const double cy = has_cam ? cam_model_.cy() : 120.0;
 
     // ROS camera optical rates from body FLU IMU rates:
     // optical X = -Y_flu, optical Y = -Z_flu, optical Z = +X_flu
@@ -398,8 +399,7 @@ private:
   double prev_yaw_ = 0.0;
   bool has_imu_ = false;
   bool has_odom_pos_ = false;
-  bool has_cam_info_ = false;
-  double cam_fx_ = 277.1, cam_fy_ = 277.1, cam_cx_ = 160.0, cam_cy_ = 120.0;
+  image_geometry::PinholeCameraModel cam_model_;
 };
 
 int main(int argc, char * argv[]) {

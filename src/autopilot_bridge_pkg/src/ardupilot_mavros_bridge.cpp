@@ -4,6 +4,8 @@
 #include <memory>
 #include <string>
 
+#include <Eigen/Geometry>
+
 #include "rclcpp/rclcpp.hpp"
 #include "geometry_msgs/msg/point_stamped.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
@@ -14,6 +16,8 @@
 #include "sensor_msgs/msg/laser_scan.hpp"
 #include "sensor_msgs/msg/range.hpp"
 #include "std_msgs/msg/bool.hpp"
+#include "tf2/utils.hpp"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "drone_interfaces/msg/mission_state.hpp"
 #include "drone_interfaces/msg/mono_scan.hpp"
 #include "mavros_msgs/msg/extended_state.hpp"
@@ -104,10 +108,7 @@ public:
     mav_odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
       "/mavros/local_position/odom", sensor_qos,
       [this](const nav_msgs::msg::Odometry & msg) {
-        const auto & q = msg.pose.pose.orientation;
-        current_yaw_ = std::atan2(
-          2.0 * (q.w * q.z + q.x * q.y),
-          1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+        current_yaw_ = tf2::getYaw(msg.pose.pose.orientation);
         current_alt_ = msg.pose.pose.position.z;
         has_odom_ = true;
         odom_pub_->publish(msg);
@@ -221,14 +222,13 @@ private:
     const double timeout = this->get_parameter("cmd_timeout_sec").as_double();
     if (has_cmd_ && (this->now() - last_cmd_time_).seconds() <= timeout) {
       // Rotate body FLU /cmd_vel into world ENU for /mavros/setpoint_velocity/cmd_vel
-      const double cos_y = std::cos(current_yaw_);
-      const double sin_y = std::sin(current_yaw_);
       const double bx = std::isfinite(last_cmd_.twist.linear.x) ? last_cmd_.twist.linear.x : 0.0;
       const double by = std::isfinite(last_cmd_.twist.linear.y) ? last_cmd_.twist.linear.y : 0.0;
       const double bz = std::isfinite(last_cmd_.twist.linear.z) ? last_cmd_.twist.linear.z : 0.0;
       const double wz = std::isfinite(last_cmd_.twist.angular.z) ? last_cmd_.twist.angular.z : 0.0;
-      enu_cmd.twist.linear.x = std::clamp(bx * cos_y - by * sin_y, -10.0, 10.0);
-      enu_cmd.twist.linear.y = std::clamp(bx * sin_y + by * cos_y, -10.0, 10.0);
+      const Eigen::Vector2d enu_v = Eigen::Rotation2Dd(current_yaw_) * Eigen::Vector2d(bx, by);
+      enu_cmd.twist.linear.x = std::clamp(enu_v.x(), -10.0, 10.0);
+      enu_cmd.twist.linear.y = std::clamp(enu_v.y(), -10.0, 10.0);
       enu_cmd.twist.linear.z = std::clamp(bz, -5.0, 5.0);
       enu_cmd.twist.angular.z = std::clamp(wz, -3.0, 3.0);
     }

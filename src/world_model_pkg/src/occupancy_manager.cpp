@@ -7,10 +7,13 @@
 #include <string>
 #include <vector>
 
+#include "angles/angles.h"
 #include "opencv2/imgproc.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
 #include "nav_msgs/msg/odometry.hpp"
+#include "tf2/utils.hpp"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "visualization_msgs/msg/marker.hpp"
 #include "drone_interfaces/msg/mono_scan.hpp"
 #include "drone_interfaces/msg/world_objects.hpp"
@@ -57,10 +60,7 @@ public:
       this->get_parameter("pose_topic").as_string(), 10, [this](const nav_msgs::msg::Odometry & msg) {
         drone_x_ = msg.pose.pose.position.x;
         drone_y_ = msg.pose.pose.position.y;
-        const auto & q = msg.pose.pose.orientation;
-        drone_yaw_ = std::atan2(
-          2.0 * (q.w * q.z + q.x * q.y),
-          1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+        drone_yaw_ = tf2::getYaw(msg.pose.pose.orientation);
         has_odom_ = true;
 
         const rclcpp::Time ts = (msg.header.stamp.sec == 0 && msg.header.stamp.nanosec == 0)
@@ -90,14 +90,6 @@ private:
     }
   }
 
-  static double unwrap_angle_diff(double a, double b) {
-    constexpr double kPi = 3.14159265358979323846;
-    double d = a - b;
-    while (d > kPi) d -= 2.0 * kPi;
-    while (d < -kPi) d += 2.0 * kPi;
-    return d;
-  }
-
   void lookup_pose(const rclcpp::Time & stamp, double & px, double & py, double & pyaw) const {
     px = drone_x_;
     py = drone_y_;
@@ -124,7 +116,7 @@ private:
         const double alpha = (span > 1e-6) ? std::clamp((stamp - p0.stamp).seconds() / span, 0.0, 1.0) : 1.0;
         px = p0.x + alpha * (p1.x - p0.x);
         py = p0.y + alpha * (p1.y - p0.y);
-        pyaw = p0.yaw + alpha * unwrap_angle_diff(p1.yaw, p0.yaw);
+        pyaw = p0.yaw + alpha * angles::shortest_angular_distance(p0.yaw, p1.yaw);
         return;
       }
     }
@@ -147,39 +139,24 @@ private:
   }
 
   void bresenham_ray(
+    const cv::Mat & grid_stub,
     int x0, int y0, int x1, int y1, bool hit_end,
     std::vector<uint8_t> & scan_hits,
     std::vector<uint8_t> & scan_misses) const
   {
-    int dx = std::abs(x1 - x0);
-    int dy = std::abs(y1 - y0);
-    int sx = (x0 < x1) ? 1 : -1;
-    int sy = (y0 < y1) ? 1 : -1;
-    int err = dx - dy;
-
-    int cx = x0;
-    int cy = y0;
-    while (true) {
-      const bool at_end = (cx == x1 && cy == y1);
-      if (cx >= 0 && cx < grid_size_ && cy >= 0 && cy < grid_size_) {
-        const size_t idx = static_cast<size_t>(cy * grid_size_ + cx);
-        if (at_end && hit_end) {
-          scan_hits[idx] = 1;
-        } else if (!at_end || !hit_end) {
-          scan_misses[idx] = 1;
-        }
-      }
-      if (at_end) {
-        break;
-      }
-      const int e2 = 2 * err;
-      if (e2 > -dy) {
-        err -= dy;
-        cx += sx;
-      }
-      if (e2 < dx) {
-        err += dx;
-        cy += sy;
+    const bool end_in_bounds = (x1 >= 0 && x1 < grid_size_ && y1 >= 0 && y1 < grid_size_);
+    cv::Point p0(x0, y0), p1(x1, y1);
+    if (!cv::clipLine(grid_stub.size(), p0, p1)) {
+      return;
+    }
+    cv::LineIterator it(grid_stub, p0, p1, 8);
+    for (int step = 0; step < it.count; ++step, ++it) {
+      const cv::Point pt = it.pos();
+      const size_t idx = static_cast<size_t>(pt.y * grid_size_ + pt.x);
+      if (hit_end && end_in_bounds && pt.x == x1 && pt.y == y1) {
+        scan_hits[idx] = 1;
+      } else {
+        scan_misses[idx] = 1;
       }
     }
   }
@@ -208,6 +185,7 @@ private:
 
     std::vector<uint8_t> scan_hits(static_cast<size_t>(size * size), 0);
     std::vector<uint8_t> scan_misses(static_cast<size_t>(size * size), 0);
+    const cv::Mat grid_stub(size, size, CV_8UC1);
 
     const size_t n = msg->ranges.size();
     for (size_t k = 0; k < n; ++k) {
@@ -225,7 +203,7 @@ private:
       const double ey = py + ray_r * std::sin(az);
       const int gx = static_cast<int>(std::floor((ex - origin_x) / res));
       const int gy = static_cast<int>(std::floor((ey - origin_y) / res));
-      bresenham_ray(sx, sy, gx, gy, hit_end, scan_hits, scan_misses);
+      bresenham_ray(grid_stub, sx, sy, gx, gy, hit_end, scan_hits, scan_misses);
     }
 
     for (size_t i = 0; i < log_odds_.size(); ++i) {
