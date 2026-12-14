@@ -7,9 +7,12 @@ SERIAL2_OPTIONS,0
 # Barometer primary altitude (no LiDAR / rangefinder installed)
 EK3_SRC1_POSZ,1
 
-# Optical flow / external nav (set VISO_TYPE,1 + EK3_SRC1_POSXY=6 & EK3_SRC1_VELXY=6 when gps_denied:=true)
-# Enable companion OBSTACLE_DISTANCE boundary via PRX1_TYPE,2
+# Optical flow / external nav (set VISO_TYPE,1 + EK3_SRC1_POSXY=6 & EK3_SRC1_VELXY=6 + GUIDED mode when gps_denied:=true)
+# Enable companion OBSTACLE_DISTANCE boundary + AC_Avoidance safety stop/slide via PRX1_TYPE,2
 VISO_TYPE,0
 PRX1_TYPE,2
+AVOID_ENABLE,2
+AVOID_BEHAVE,0
+AVOID_MARGIN,1.2
 PLND_ENABLED,1
 PLND_TYPE,1

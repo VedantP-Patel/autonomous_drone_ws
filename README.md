@@ -9,7 +9,7 @@ autonomous_drone_ws/
 ├── README.md                  # Workspace overview, V7 architecture, build & run guide
 ├── TEACHING_GUIDE.md          # Complete 5-stage study guide, math & ROS 2 plumbing
 ├── AI_TUTOR_PROMPT.md         # Line-by-line AI mentor prompt updated for V7
-├── run_full_sim_test.py       # End-to-end simulation & HAL verification suite (Tests 1a–10c)
+├── run_full_sim_test.py       # 26-check end-to-end simulation & HAL verification suite (Tests 1a–11d)
 ├── firmware/
 │   └── esp32_microros/        # ESP32 LED, buzzer watchdog & PWM servo node
 └── src/
@@ -30,13 +30,13 @@ autonomous_drone_ws/
 | Package | Description | Executables | Documentation |
 | :--- | :--- | :--- | :--- |
 | **`drone_interfaces`** | Custom `.msg` definitions (`Detection`, `TrackedObject`, `FlowStatus`, `MonoScan`, `WorldObject`, `MissionState`). | — | [src/drone_interfaces/README.md](src/drone_interfaces/README.md) |
-| **`isdc_autonomy`** (`mission_pkg`) | Mission FSM (`TAKEOFF`, `FLY_TO_WAYPOINT`, `HOVER`, `AVOID_OBSTACLE`, `RETURN_HOME`, `LAND`), Look-Where-You-Fly yaw gate, S-curve slew limiting, direct stall unstick pulse, battery/odom watchdogs, `mars_arena.sdf` + `Part2.STL`. | `mission_controller`, `mock_drone`, `twist_relay`, `moving_obstacle` | [src/mission_pkg/README.md](src/mission_pkg/README.md) |
-| **`vision_pkg`** | Dual-monocular vision: `CameraInfo` undistortion + `320x240` 3-axis derotated + dynamic FOE + IQR-gated PyrLK flow (`/flow_status`, `/flow_mono_scan`), calibrated downward flow + `ArUco ID=0` (`/visual_odom`, `/landing_target`), `YOLO11n`/optional depth ONNX/floor-seam + `gazebo_color_mode` detector (`/detections`, pure-IPM 24-ray `/mono_scan`), `obstacle_manager`. | `camera_node`, `front_flow_node`, `downward_vision_node`, `detector_node`, `obstacle_manager` | [src/vision_pkg/README.md](src/vision_pkg/README.md) |
+| **`isdc_autonomy`** (`mission_pkg`) | Mission FSM (`TAKEOFF`, `FLY_TO_WAYPOINT`, `HOVER`, `AVOID_OBSTACLE`, `RETURN_HOME`, `LAND`), in-FOV (`0.42 rad`) yaw gate, 20 Hz ESDF + `/mono_scan` Safety Bubble damper, ESDF-validated `AVOID_OBSTACLE`, S-curve slew limit, battery/odom watchdogs, `mars_arena.sdf` + `Part2.STL`. | `mission_controller`, `mock_drone`, `twist_relay`, `moving_obstacle` | [src/mission_pkg/README.md](src/mission_pkg/README.md) |
+| **`vision_pkg`** | Dual-monocular vision: `CameraInfo` undistortion + `320x240` 3-axis derotated + dynamic FOE + texture-dropout guard (`front_flow_node`), `CameraInfo`-scaled downward flow + `ArUco ID=0` (`/visual_odom`, `/landing_target`), `YOLO11n`/optional depth ONNX/rolling floor-seam + lower-FOV-clipped `/mono_scan` (`detector_node`), `obstacle_manager`. | `camera_node`, `front_flow_node`, `downward_vision_node`, `detector_node`, `obstacle_manager` | [src/vision_pkg/README.md](src/vision_pkg/README.md) |
 | **`tracking_pkg`** | 2D Constant-Velocity Kalman Filter + Hungarian tracker (`tracker_node`) and 2D expansion + 3D CPA `collision_predictor`. | `tracker_node`, `collision_predictor` | [src/tracking_pkg/README.md](src/tracking_pkg/README.md) |
-| **`navigation_pkg`** | Pinhole + pure floor-contact IPM range & threat estimator (`distance_fusion_node`), `/local_pose` fusion (`state_estimator`), `40x40` `/local_map` (`local_map_builder`), and `path_executor`. | `distance_fusion_node`, `state_estimator`, `local_map_builder`, `path_executor` | [src/navigation_pkg/README.md](src/navigation_pkg/README.md) |
-| **`world_model_pkg`** | `8s` static wall memory (`world_model_node`) + world-fixed `120x120 @ 0.25m` pose-synchronized multi-frame Log-Odds (`0.42/0.80`) raycaster, `cv::distanceTransform` ESDF (`0.55m/1.45m`), and 3-tier RViz `/occupancy_markers`. | `world_model_node`, `occupancy_manager` | [src/world_model_pkg/README.md](src/world_model_pkg/README.md) |
-| **`planning_pkg`** | `10 Hz` ESDF-weighted A\* (`6.5`-cell inflated-start escape) + Uniform Cubic B-Spline smoother (`path_planner`), plus costmap-validated `behavior_manager` & `avoidance_planner`. | `path_planner`, `behavior_manager`, `avoidance_planner` | [src/planning_pkg/README.md](src/planning_pkg/README.md) |
-| **`autopilot_bridge_pkg`** | Dual Pixhawk 6C Mini hardware adapters with `/visual_odom` + `/mono_scan` FCU obstacle relays: PX4 `uXRCE-DDS` (`px4_offboard_bridge`) and ArduPilot `MAVROS` (`ardupilot_mavros_bridge`). | `px4_offboard_bridge`, `ardupilot_mavros_bridge` | [src/autopilot_bridge_pkg/README.md](src/autopilot_bridge_pkg/README.md) |
+| **`navigation_pkg`** | Lower-FOV-safe floor-contact IPM & pinhole range/threat estimator (`distance_fusion_node`), `/local_pose` fusion (`state_estimator`), `40x40` `/local_map` (`local_map_builder`), and `path_executor`. | `distance_fusion_node`, `state_estimator`, `local_map_builder`, `path_executor` | [src/navigation_pkg/README.md](src/navigation_pkg/README.md) |
+| **`world_model_pkg`** | `8s` static wall memory (`world_model_node`) + pose-synchronized multi-frame Log-Odds (`0.42/0.80`) raycaster separating raw wall cores (`100`) from `robot_radius` buffers (`95..99`), `cv::distanceTransform` ESDF (`0.55m/1.45m`), and 3-tier `/occupancy_markers`. | `world_model_node`, `occupancy_manager` | [src/world_model_pkg/README.md](src/world_model_pkg/README.md) |
+| **`planning_pkg`** | `10 Hz` ESDF-weighted A\* (strictly outward `<= 3.5`-cell `95..99` buffer escape, zero `cost=100` wall-tunneling) + Uniform Cubic B-Spline smoother (`path_planner`), plus costmap-validated `behavior_manager` & `avoidance_planner`. | `path_planner`, `behavior_manager`, `avoidance_planner` | [src/planning_pkg/README.md](src/planning_pkg/README.md) |
+| **`autopilot_bridge_pkg`** | Dual Pixhawk 6C Mini hardware adapters with `/visual_odom` + `/mono_scan` (`ObstacleDistance` / `NaN` invalid rays) relays: PX4 `uXRCE-DDS` (`px4_offboard_bridge`) and ArduPilot `MAVROS` (`ardupilot_mavros_bridge`, `GUIDED` EKF3 ExternalNav). | `px4_offboard_bridge`, `ardupilot_mavros_bridge` | [src/autopilot_bridge_pkg/README.md](src/autopilot_bridge_pkg/README.md) |
 | **`launch_pkg`** | Top-level Gazebo Sim, PX4 hardware, ArduPilot hardware, and mock simulation launches + `drone_map.rviz`. | — | [src/launch_pkg/README.md](src/launch_pkg/README.md) |
 | **`system_tests`** | Standalone mission, obstacle, battery, and failsafe integration test nodes. | `mission_test`, `obstacle_test`, `battery_test`, `failsafe_test` | [src/system_tests/README.md](src/system_tests/README.md) |
 
@@ -57,7 +57,7 @@ Downward RGB ───────────> downward_vision_node (MAD flow +
 ## Simulation vs. Real Hardware Notes
 
 - **`gazebo_color_mode:=true` (`gazebo.launch.py`)**: Enables HSV segmentation for Gazebo's colored pillars, yellow person actor, and shaded/sunlit `Part2.STL` walls alongside `/flow_mono_scan`.
-- **`gazebo_color_mode:=false` (`px4_autonomy.launch.py`, `ardupilot_autonomy.launch.py`)**: Disables Gazebo HSV wall/pillar heuristics on real hardware so the drone relies on `CameraInfo`-undistorted `YOLO11n ONNX` (`model_path`), color-agnostic floor-seam + pure-IPM walls, optional calibrated `MiDaS` / `Depth-Anything ONNX` (`depth_model_path`), and `3-axis`/IQR-filtered `/flow_mono_scan`, while forwarding `/visual_odom` (`gps_denied:=true`) and `/mono_scan` (`OBSTACLE_DISTANCE`) to Pixhawk 6C Mini. *(Note: featureless white walls and clear glass remain blind spots for pure monocular vision without a depth sensor or rangefinder, and real cameras should supply `sensor_msgs/CameraInfo` distortion/intrinsics.)*
+- **`gazebo_color_mode:=false` (`px4_autonomy.launch.py`, `ardupilot_autonomy.launch.py`)**: Disables Gazebo HSV wall/pillar heuristics on real hardware (`model_path` and `depth_model_path` are forwarded directly from both hardware launches) so the drone relies on `CameraInfo`-undistorted `YOLO11n ONNX`, rolling-baseline floor-seam + lower-FOV-safe IPM walls, optional calibrated `MiDaS`/`Depth-Anything ONNX`, `3-axis`/IQR-filtered `/flow_mono_scan` + `texture_dropout` speed caution, and `/local_pose` (`state_estimator`) while forwarding `/visual_odom` (`gps_denied:=true`) and `/mono_scan` (`OBSTACLE_DISTANCE`) to Pixhawk 6C Mini. *(Note: blank textureless monochrome walls and clear glass remain blind spots without `depth_model_path`, and indoor `< 2 m` optical flow should ideally add a downward rangefinder such as `VL53L1X`/`TFmini` (`EKF2_RNG_A_HMAX`) to avoid barometer drift.)*
 
 ## Build & Run
 
@@ -82,7 +82,7 @@ ros2 launch launch_pkg px4_autonomy.launch.py model_path:=/path/to/yolo11n.onnx 
 ros2 launch launch_pkg ardupilot_autonomy.launch.py model_path:=/path/to/yolo11n.onnx
 ```
 
-### Automated Verification Suite (`Tests 1a–10c`)
+### Automated Verification Suite (26 Checks: `Tests 1a–11d`)
 ```bash
 python3 ~/autonomous_drone_ws/run_full_sim_test.py
 ```

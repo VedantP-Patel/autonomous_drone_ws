@@ -25,7 +25,8 @@ public:
   DetectorNode()
   : Node("detector_node"),
     last_detection_time_(0, 0, RCL_ROS_TIME),
-    last_flow_scan_time_(0, 0, RCL_ROS_TIME)
+    last_flow_scan_time_(0, 0, RCL_ROS_TIME),
+    last_floor_ref_time_(0, 0, RCL_ROS_TIME)
   {
     this->declare_parameter("detection_fps", 10.0);
     this->declare_parameter("image_topic", "/camera/front/image_raw");
@@ -201,12 +202,12 @@ private:
     const builtin_interfaces::msg::Time & stamp,
     drone_interfaces::msg::Detections & out)
   {
-    // Segment shaded & sunlit Part2.STL walls (S>=6 rejects S=0 sky V=218; notch flat floor below horizon)
+    // Segment shaded & sunlit Part2.STL walls (S>=6 rejects S=0 sky V=218; notch flat sunlit floor below horizon)
     cv::Mat mask, floor_notch;
     cv::inRange(hsv, cv::Scalar(0, 6, 28), cv::Scalar(180, 78, 204), mask);
     if (horizon_y + 10 < mask.rows) {
       cv::Mat lower = hsv(cv::Rect(0, horizon_y + 10, hsv.cols, hsv.rows - (horizon_y + 10)));
-      cv::inRange(lower, cv::Scalar(0, 0, 156), cv::Scalar(180, 35, 172), floor_notch);
+      cv::inRange(lower, cv::Scalar(0, 0, 154), cv::Scalar(180, 36, 174), floor_notch);
       cv::Mat mask_lower = mask(cv::Rect(0, horizon_y + 10, mask.cols, mask.rows - (horizon_y + 10)));
       mask_lower.setTo(0, floor_notch);
     }
@@ -220,7 +221,7 @@ private:
         continue;
       }
       const cv::Rect box = cv::boundingRect(contour);
-      if (box.y >= horizon_y - 20 || (box.y + box.height) <= horizon_y + 22 || box.height < 80) {
+      if (box.y >= horizon_y || (box.y + box.height) <= horizon_y + 22 || box.height < 80) {
         continue;
       }
 
@@ -229,29 +230,33 @@ private:
         const int w = std::min(slice_w, (box.x + box.width) - sx);
         if (w < 18) continue;
         cv::Mat col_roi = mask(cv::Rect(sx, box.y, w, box.height));
-        std::vector<cv::Point> pts;
-        cv::findNonZero(col_roi, pts);
-        if (pts.size() < 700) continue;
-        const cv::Rect col_box = cv::boundingRect(pts);
-        const int abs_top = box.y + col_box.y;
-        const int abs_bot = abs_top + col_box.height;
-        const bool full_span = (abs_top <= 8 && abs_bot >= hsv.rows - 8);
-        // Drop distant horizon-grazing ridges (abs_bot <= horizon_y + 22) that hallucinate near walls
-        if (!full_span && (col_box.height < 80 || abs_top >= horizon_y - 15 || abs_bot <= horizon_y + 22)) {
-          continue;
-        }
+        std::vector<std::vector<cv::Point>> slice_contours;
+        cv::findContours(col_roi, slice_contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+        for (const auto & sc : slice_contours) {
+          const double area = cv::contourArea(sc);
+          if (area < 700.0) continue;
+          const cv::Rect col_box = cv::boundingRect(sc);
+          if (col_box.width <= 0 || col_box.height <= 0) continue;
+          const int abs_top = box.y + col_box.y;
+          const int abs_bot = abs_top + col_box.height;
+          const bool full_span = (abs_top <= 8 && abs_bot >= hsv.rows - 8);
+          const bool close_tall_wall = (abs_bot >= hsv.rows - 14 && col_box.height >= static_cast<int>(hsv.rows * 0.52));
+          if (!full_span && !close_tall_wall && (col_box.height < 80 || abs_top >= horizon_y - 15 || abs_bot <= horizon_y + 22)) {
+            continue;
+          }
 
-        drone_interfaces::msg::Detection det;
-        det.label = "wall";
-        det.confidence = 0.85f;
-        det.x = sx + col_box.x;
-        det.y = abs_top;
-        det.width = col_box.width;
-        det.height = col_box.height;
-        det.center_x = static_cast<float>(det.x + det.width * 0.5f);
-        det.center_y = static_cast<float>(det.y + det.height * 0.5f);
-        det.stamp = stamp;
-        out.detections.push_back(det);
+          drone_interfaces::msg::Detection det;
+          det.label = "wall";
+          det.confidence = 0.85f;
+          det.x = sx + col_box.x;
+          det.y = abs_top;
+          det.width = col_box.width;
+          det.height = col_box.height;
+          det.center_x = static_cast<float>(det.x + det.width * 0.5f);
+          det.center_y = static_cast<float>(det.y + det.height * 0.5f);
+          det.stamp = stamp;
+          out.detections.push_back(det);
+        }
       }
     }
   }
@@ -297,12 +302,36 @@ private:
     }
     std::nth_element(v_devs.begin(), v_devs.begin() + v_devs.size() / 2, v_devs.end());
     const int v_mad = v_devs[v_devs.size() / 2];
-    if (v_mad > 28) {
-      return;  // Floor strip occluded/cluttered; skip adaptive segmentation this frame
+
+    const auto now = this->now();
+    int ref_s = floor_s;
+    int ref_v = floor_v;
+    int ref_mad = v_mad;
+    // Detect whether a close uniform wall has entered the bottom floor strip (compare vs validated baseline)
+    const bool floor_ref_valid = has_floor_ref_ && (now - last_floor_ref_time_).seconds() < 5.0;
+    if (v_mad <= 28) {
+      if (floor_ref_valid && (std::abs(floor_v - last_floor_v_) > 28 || std::abs(floor_s - last_floor_s_) > 40)) {
+        // Bottom strip shifted abruptly (likely occluded by a close uniform obstacle): retain baseline
+        ref_s = last_floor_s_;
+        ref_v = last_floor_v_;
+        ref_mad = std::max(last_floor_mad_, 18);
+      } else {
+        last_floor_s_ = floor_s;
+        last_floor_v_ = floor_v;
+        last_floor_mad_ = v_mad;
+        last_floor_ref_time_ = now;
+        has_floor_ref_ = true;
+      }
+    } else if (floor_ref_valid) {
+      ref_s = last_floor_s_;
+      ref_v = last_floor_v_;
+      ref_mad = std::max(last_floor_mad_, 18);
+    } else {
+      return;
     }
 
-    // 2. Flag vertical non-floor / non-sky structure columns crossing horizon down to floor seam
-    const int dv_thresh = std::max(30, 3 * v_mad + 12);
+    // 2. Flag vertical non-floor / non-sky structure columns crossing horizon down to floor seam (or bottom edge)
+    const int dv_thresh = std::max(30, 3 * ref_mad + 12);
     const int min_bot = std::min(hsv.rows - 2, horizon_y + 24);
     const int max_top = std::max(2, horizon_y - 18);
     constexpr int slice_w = 40;
@@ -310,6 +339,7 @@ private:
     for (int sx = 0; sx + slice_w <= hsv.cols; sx += slice_w) {
       const int sample_x = sx + slice_w / 2;
       int above_non_sky = 0;
+      int gap_rows = 0;
       int first_top = -1;
       int last_obstacle_y = -1;
 
@@ -318,15 +348,24 @@ private:
         const int s = px[1];
         const int v = px[2];
         const bool is_sky = (v >= 205 && s <= 8);
-        const bool matches_floor = (std::abs(v - floor_v) <= dv_thresh) && (std::abs(s - floor_s) <= 38);
+        const bool matches_floor = (std::abs(v - ref_v) <= dv_thresh) && (std::abs(s - ref_s) <= 38);
 
-        if (y < max_top && !is_sky && !matches_floor) {
-          above_non_sky++;
-          if (first_top < 0) first_top = y;
-          last_obstacle_y = y;
-        } else if (y >= max_top && !is_sky && !matches_floor) {
+        if (!is_sky && !matches_floor) {
+          gap_rows = 0;
+          if (y < max_top) {
+            above_non_sky++;
+          }
+          if (first_top < 0 && y < max_top) {
+            first_top = y;
+          }
           if (first_top >= 0) {
             last_obstacle_y = y;
+          }
+        } else if (first_top >= 0) {
+          gap_rows++;
+          if (gap_rows >= 8) {
+            // Stop at actual floor seam instead of bridging across open floor to bottom noise
+            break;
           }
         }
       }
@@ -450,6 +489,15 @@ private:
     scan.ranges.assign(static_cast<size_t>(num_rays), static_cast<float>(max_range));
     scan.valid.assign(static_cast<size_t>(num_rays), scene_active);
 
+    // Count total bottom-clipped wall pixels across horizontal FOV to tell 1m face-on walls from 2-3m side walls
+    int clipped_wall_px = 0;
+    for (const auto & det : detections.detections) {
+      if (det.label == "wall" && (det.y + det.height) >= bgr.rows - 14 && det.height >= static_cast<int>(bgr.rows * 0.52)) {
+        clipped_wall_px += det.width;
+      }
+    }
+    const bool wide_blocking_wall = (clipped_wall_px >= static_cast<int>(bgr.cols * 0.45));
+
     // 1) Project semantic + wall detections into 24 rays using exact floor-contact IPM for walls
     for (const auto & det : detections.detections) {
       if (det.height <= 0 || det.width <= 0) continue;
@@ -458,8 +506,18 @@ private:
       const double y_bot = static_cast<double>(det.y + det.height);
 
       if (det.label == "wall") {
-        if (det.y <= 8 && y_bot >= bgr.rows - 8) {
-          est_range = 0.85;
+        if (y_bot >= bgr.rows - 14) {
+          // Floor contact lies BELOW camera VFOV: z / tan(depress_bot) is an UPPER bound
+          const double depress_bot = pitch_rad_ + std::atan((y_bot - cy) / fy);
+          const double fov_bound = (has_odom_ && drone_z_ > 0.45 && depress_bot > 0.055)
+            ? std::clamp(drone_z_ / std::tan(depress_bot), 0.55, max_range)
+            : max_range;
+          if (wide_blocking_wall && det.y <= 8) {
+            est_range = std::min(fov_bound, 0.95);
+          } else {
+            const double wall_close = 700.0 / static_cast<double>(std::max(1, det.height));
+            est_range = std::min(fov_bound, std::clamp(wall_close * 1.35, 1.45, 2.2));
+          }
         } else if (has_odom_ && drone_z_ > 0.45) {
           if (y_bot <= horizon_y + 24) {
             continue;  // Distant background wall (>12m); keep ray open to clear corridor
@@ -648,6 +706,11 @@ private:
   drone_interfaces::msg::MonoScan::SharedPtr latest_flow_scan_;
   rclcpp::Time last_detection_time_;
   rclcpp::Time last_flow_scan_time_;
+  rclcpp::Time last_floor_ref_time_;
+  int last_floor_s_ = 0;
+  int last_floor_v_ = 128;
+  int last_floor_mad_ = 15;
+  bool has_floor_ref_ = false;
   cv::dnn::Net net_;
   cv::dnn::Net depth_net_;
   cv::Mat map1_, map2_;

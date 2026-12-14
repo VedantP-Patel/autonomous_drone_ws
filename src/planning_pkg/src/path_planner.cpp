@@ -27,9 +27,10 @@ public:
     this->declare_parameter("lookahead_distance", 1.45);
     this->declare_parameter("replan_improvement_ratio", 0.88);
     this->declare_parameter("esdf_weight", 0.12);
+    this->declare_parameter("pose_topic", "/odom");
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
-      "/odom", 10, [this](const nav_msgs::msg::Odometry & msg) {
+      this->get_parameter("pose_topic").as_string(), 10, [this](const nav_msgs::msg::Odometry & msg) {
         current_pos_ = msg.pose.pose.position;
         has_odom_ = true;
       });
@@ -286,8 +287,11 @@ private:
         if (closed[static_cast<size_t>(n_idx)]) continue;
 
         const int8_t c = cell_cost(g, nx, ny);
+        // Never traverse raw physical wall cores (c == 100); inside buffer (95..99), step strictly outward
         const bool escaping_start =
-          started_in_lethal && (cur_c >= lethal) && (std::hypot(nx - sx, ny - sy) <= 6.5);
+          started_in_lethal && (cur_c >= lethal) &&
+          (c < 100) && (c <= cur_c) &&
+          (std::hypot(nx - sx, ny - sy) <= 3.5);
         if (c >= lethal && !escaping_start) {
           continue;
         }
@@ -341,6 +345,13 @@ private:
     }
 
     out_pts = smooth_bspline(g, los_pts, lethal);
+    // Guarantee B-spline / LoS output never crosses raw wall cores (cost >= 100)
+    for (size_t i = 0; i + 1 < out_pts.size(); ++i) {
+      if (!line_of_sight_free(g, out_pts[i], out_pts[i + 1], 100)) {
+        out_pts = std::move(raw);
+        break;
+      }
+    }
     return !out_pts.empty();
   }
 

@@ -14,7 +14,7 @@ Kalman-filtered & Hungarian-matched object (`track_id`, `label`, `confidence`, b
 Monocular front optical-flow metrics:
 - `float32 left_ttc`, `center_ttc`, `right_ttc`
 - `float32 steer_bias`, `center_distance_est`
-- `bool obstacle_looming`, `builtin_interfaces/Time stamp`
+- `bool obstacle_looming`, `bool texture_dropout`, `builtin_interfaces/Time stamp`
 
 ### `MonoScan.msg`
 24-ray horizontal monocular pseudo-LiDAR range strip (`std_msgs/Header header`, `angle_min`, `angle_increment`, `range_max`, `float32[] ranges`, `bool[] valid`) fused from optical-flow motion stereo, ground-plane projection, and optional ONNX depth.

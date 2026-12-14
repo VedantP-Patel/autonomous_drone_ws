@@ -112,6 +112,9 @@ private:
       }
       const double side_px = std::max(4.0, perim * 0.25);
       const double est_alt = std::clamp((marker_size * fx) / side_px, 0.15, 25.0);
+      last_aruco_alt_ = est_alt;
+      last_aruco_time_ = stamp;
+      has_aruco_alt_ = true;
 
       const double cx = gray.cols * 0.5;
       const double cy = gray.rows * 0.5;
@@ -200,7 +203,9 @@ private:
         // Pitch (+gyro_y) shifts ground along image Y (dv < 0); Roll (+gyro_x) shifts ground along image X (du < 0)
         const double du_med = clean_du + gyro_x_ * fx * dt;
         const double dv_med = clean_dv + gyro_y_ * fy * dt;
-        const double z_scale = std::max(this->get_parameter("min_scale_alt_m").as_double(), baro_z_);
+        const bool fresh_aruco = has_aruco_alt_ && ((stamp - last_aruco_time_).seconds() < 0.6);
+        const double ref_z = fresh_aruco ? last_aruco_alt_ : baro_z_;
+        const double z_scale = std::max(this->get_parameter("min_scale_alt_m").as_double(), ref_z);
 
         // Ground image shifts opposite to drone motion
         const double vx_body = (dv_med / (fy * dt)) * z_scale;
@@ -219,11 +224,31 @@ private:
         vo.child_frame_id = "base_link";
         vo.pose.pose.position.x = est_x_;
         vo.pose.pose.position.y = est_y_;
-        vo.pose.pose.position.z = baro_z_;
+        vo.pose.pose.position.z = ref_z;
         vo.pose.pose.orientation.z = std::sin(yaw_ * 0.5);
         vo.pose.pose.orientation.w = std::cos(yaw_ * 0.5);
         vo.twist.twist.linear.x = vx_enu;
         vo.twist.twist.linear.y = vy_enu;
+        const double vel_var = (filtered_du.size() >= 6) ? 0.04 : 0.25;
+        vo.twist.covariance[0] = vel_var;
+        vo.twist.covariance[7] = vel_var;
+        vo.twist.covariance[14] = 0.25;
+        vo.pose.covariance[0] = 0.08;
+        vo.pose.covariance[7] = 0.08;
+        vo.pose.covariance[14] = 0.25;
+        vis_odom_pub_->publish(vo);
+      } else {
+        nav_msgs::msg::Odometry vo;
+        vo.header.stamp = stamp;
+        vo.header.frame_id = "odom";
+        vo.child_frame_id = "base_link";
+        vo.pose.pose.position.x = est_x_;
+        vo.pose.pose.position.y = est_y_;
+        vo.pose.pose.position.z = baro_z_;
+        vo.pose.pose.orientation.z = std::sin(yaw_ * 0.5);
+        vo.pose.pose.orientation.w = std::cos(yaw_ * 0.5);
+        vo.twist.covariance[0] = 999.0;
+        vo.twist.covariance[7] = 999.0;
         vis_odom_pub_->publish(vo);
       }
     }
@@ -242,7 +267,10 @@ private:
   cv::aruco::ArucoDetector aruco_detector_;
   cv::Mat prev_gray_;
   rclcpp::Time last_stamp_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time last_aruco_time_{0, 0, RCL_ROS_TIME};
   double baro_z_ = 0.0;
+  double last_aruco_alt_ = 0.0;
+  bool has_aruco_alt_ = false;
   double yaw_ = 0.0;
   double gyro_x_ = 0.0;
   double gyro_y_ = 0.0;

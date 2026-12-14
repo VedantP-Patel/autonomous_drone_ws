@@ -64,6 +64,11 @@ public:
         gyro_x_ = msg.angular_velocity.x;
         gyro_y_ = msg.angular_velocity.y;
         gyro_z_ = msg.angular_velocity.z;
+        const auto & q = msg.orientation;
+        const double sinp = 2.0 * (q.w * q.y - q.z * q.x);
+        pitch_rad_ = (std::abs(sinp) >= 1.0)
+          ? std::copysign(1.5707963, sinp)
+          : std::asin(sinp);
         has_imu_ = true;
       });
 
@@ -155,10 +160,67 @@ private:
       return;
     }
 
+    const cv::Rect center_rect(80, 60, 160, 120);
+    const cv::Mat center_crop = gray(center_rect);
+    const cv::Mat top_band = center_crop(cv::Rect(0, 0, 160, 50));
+    const cv::Mat bot_band = center_crop(cv::Rect(0, 70, 160, 50));
+    cv::Scalar c_mean, c_std, t_mean, t_std, b_mean, b_std;
+    cv::meanStdDev(center_crop, c_mean, c_std);
+    cv::meanStdDev(top_band, t_mean, t_std);
+    cv::meanStdDev(bot_band, b_mean, b_std);
+    cv::Mat lap;
+    cv::Scalar lap_mean, lap_std;
+    cv::Laplacian(center_crop, lap, CV_32F);
+    cv::meanStdDev(lap, lap_mean, lap_std);
+    const double lap_var = lap_std[0] * lap_std[0];
+
     const int max_corners = std::clamp(static_cast<int>(this->get_parameter("max_corners").as_int()), 20, 220);
     std::vector<cv::Point2f> prev_pts;
     cv::goodFeaturesToTrack(prev_gray_, prev_pts, max_corners, 0.01, 10.0);
+
+    int center_pts = 0;
+    for (const auto & pt : prev_pts) {
+      if (center_rect.contains(cv::Point(static_cast<int>(pt.x), static_cast<int>(pt.y)))) {
+        center_pts++;
+      }
+    }
+    // Only flag uniform blank close walls (mid-tone, vertically uniform across horizon, not sky/open floor)
+    const bool texture_dropout =
+      (c_mean[0] > 28.0 && c_mean[0] < 192.0) &&
+      (std::abs(t_mean[0] - b_mean[0]) < 20.0) &&
+      (!has_imu_ || pitch_rad_ > -0.25) &&
+      (v_fwd_ > 0.25) &&
+      (center_pts < 6) &&
+      (lap_var < 18.0);
+
+    const double hfov = this->get_parameter("hfov_rad").as_double();
+    const int num_rays = std::clamp(static_cast<int>(this->get_parameter("num_scan_rays").as_int()), 8, 64);
+    const double max_range = this->get_parameter("max_scan_range").as_double();
+    const double angle_min = -hfov * 0.5;
+    const double angle_inc = hfov / static_cast<double>(num_rays);
+
     if (prev_pts.size() < 8) {
+      drone_interfaces::msg::FlowStatus out;
+      out.left_ttc = 20.0f;
+      out.center_ttc = 20.0f;
+      out.right_ttc = 20.0f;
+      out.steer_bias = 0.0f;
+      out.center_distance_est = 12.0f;
+      out.obstacle_looming = false;
+      out.texture_dropout = texture_dropout;
+      out.stamp = stamp;
+      flow_pub_->publish(out);
+
+      drone_interfaces::msg::MonoScan scan;
+      scan.header.stamp = stamp;
+      scan.header.frame_id = "base_link";
+      scan.angle_min = static_cast<float>(angle_min);
+      scan.angle_increment = static_cast<float>(angle_inc);
+      scan.range_max = static_cast<float>(max_range);
+      scan.ranges.assign(static_cast<size_t>(num_rays), static_cast<float>(max_range));
+      scan.valid.assign(static_cast<size_t>(num_rays), false);
+      scan_pub_->publish(scan);
+
       prev_gray_ = gray.clone();
       last_stamp_ = stamp;
       return;
@@ -171,7 +233,6 @@ private:
       prev_gray_, gray, prev_pts, next_pts, status, err,
       cv::Size(19, 19), 3);
 
-    const double hfov = this->get_parameter("hfov_rad").as_double();
     const double fx = has_cam_info_ ? cam_fx_ : (320.0 / (2.0 * std::tan(hfov * 0.5)));
     const double fy = has_cam_info_ ? cam_fy_ : fx;
     const double cx = has_cam_info_ ? cam_cx_ : 160.0;
@@ -191,10 +252,6 @@ private:
       ? std::clamp(cy - fy * (v_up_ / v_fwd_), 40.0, 200.0)
       : cy;
 
-    const int num_rays = std::clamp(static_cast<int>(this->get_parameter("num_scan_rays").as_int()), 8, 64);
-    const double max_range = this->get_parameter("max_scan_range").as_double();
-    const double angle_min = -hfov * 0.5;
-    const double angle_inc = hfov / static_cast<double>(num_rays);
     std::vector<std::vector<double>> bin_divs(static_cast<size_t>(num_rays));
 
     std::vector<double> left_div, center_div, right_div;
@@ -276,6 +333,7 @@ private:
     out.steer_bias = static_cast<float>(steer_bias);
     out.center_distance_est = static_cast<float>(dist_est);
     out.obstacle_looming = looming;
+    out.texture_dropout = texture_dropout;
     out.stamp = stamp;
     flow_pub_->publish(out);
 
@@ -330,6 +388,7 @@ private:
   double gyro_x_ = 0.0;
   double gyro_y_ = 0.0;
   double gyro_z_ = 0.0;
+  double pitch_rad_ = 0.0;
   double v_fwd_ = 0.0;
   double v_left_ = 0.0;
   double v_up_ = 0.0;

@@ -28,6 +28,7 @@ public:
     this->declare_parameter("ttc_horizon_sec", 2.0);
     this->declare_parameter("safety_radius_m", 1.2);
     this->declare_parameter("track_timeout_sec", 1.0);
+    this->declare_parameter("pose_topic", "/odom");
 
     tracked_sub_ = this->create_subscription<drone_interfaces::msg::TrackedObjects>(
       "/tracked_objects", 10,
@@ -40,7 +41,7 @@ public:
       });
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
-      "/odom", 10, [this](const nav_msgs::msg::Odometry & msg) {
+      this->get_parameter("pose_topic").as_string(), 10, [this](const nav_msgs::msg::Odometry & msg) {
         drone_x_ = msg.pose.pose.position.x;
         drone_y_ = msg.pose.pose.position.y;
         drone_vx_ = msg.twist.twist.linear.x;

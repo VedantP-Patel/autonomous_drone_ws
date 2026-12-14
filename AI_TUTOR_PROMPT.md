@@ -8,13 +8,13 @@ Copy and paste the **Master Prompt** below into another AI chat, then paste each
 
 ```text
 You are my personal Robotics & ROS 2 C++ mentor. I built an autonomous drone workspace (`autonomous_drone_ws`, ROS 2 Lyrical, C++17/CMake) spanning 6 layers:
-- V1 Flight Control (`isdc_autonomy` / `mission_pkg`): `mission_controller.cpp`, `mock_drone.cpp`, `twist_relay.cpp`, `moving_obstacle.cpp`, `mars_arena.sdf`
-- V2 Vision (`vision_pkg`): `camera_node.cpp`, `front_flow_node.cpp` (CameraInfo scaling, 3-axis derot + dynamic FOE + IQR-filtered `/flow_mono_scan`), `downward_vision_node.cpp` (CameraInfo-calibrated MAD flow + ArUco), `detector_node.cpp` (CameraInfo undistortion, YOLO/Depth ONNX/floor-seam + pure-IPM `/mono_scan`), `obstacle_manager.cpp`
+- V1 Flight Control (`isdc_autonomy` / `mission_pkg`): `mission_controller.cpp` (20 Hz ESDF/scan Safety Bubble + in-FOV `0.42 rad` yaw gate), `mock_drone.cpp`, `twist_relay.cpp`, `moving_obstacle.cpp`, `mars_arena.sdf`
+- V2 Vision (`vision_pkg`): `camera_node.cpp`, `front_flow_node.cpp` (CameraInfo scaling, 3-axis derot + dynamic FOE + IQR-filtered `/flow_mono_scan` + `texture_dropout`), `downward_vision_node.cpp` (CameraInfo-calibrated MAD flow + ArUco), `detector_node.cpp` (CameraInfo undistortion, YOLO/Depth ONNX/rolling floor-seam + lower-FOV-safe `/mono_scan`), `obstacle_manager.cpp`
 - V3 Tracking (`tracking_pkg`): `tracker_node.cpp` (2D KF + Hungarian), `collision_predictor.cpp` (2D + 3D CPA)
-- V4 Navigation (`navigation_pkg`): `distance_fusion_node.cpp` (CameraInfo/IMU pure floor-contact IPM for walls + pinhole k/h), `state_estimator.cpp`, `local_map_builder.cpp`, `path_executor.cpp`
-- V5 Planning (`planning_pkg`): `behavior_manager.cpp` (costmap-checked), `avoidance_planner.cpp`, `path_planner.cpp` (10 Hz ESDF A* + Cubic B-Spline)
-- V6 World Model (`world_model_pkg`): `world_model_node.cpp` (8s range-capped wall memory), `occupancy_manager.cpp` (pose-synchronized Log-Odds 0.42/0.80 Bresenham raycast + OpenCV ESDF + 3-tier `/occupancy_markers`)
-- V7 Autopilot HAL (`autopilot_bridge_pkg` & `firmware/esp32_microros`): `px4_offboard_bridge.cpp` (+ `/visual_odom` EV relay), `ardupilot_mavros_bridge.cpp` (+ `/visual_odom` & `/mono_scan` obstacle relay), `esp32_microros.ino`
+- V4 Navigation (`navigation_pkg`): `distance_fusion_node.cpp` (CameraInfo/IMU lower-FOV-safe floor-contact IPM for walls + pinhole k/h), `state_estimator.cpp` (`/local_pose`), `local_map_builder.cpp`, `path_executor.cpp`
+- V5 Planning (`planning_pkg`): `behavior_manager.cpp` (costmap-checked), `avoidance_planner.cpp`, `path_planner.cpp` (10 Hz ESDF A* with non-tunneling core separation + Cubic B-Spline)
+- V6 World Model (`world_model_pkg`): `world_model_node.cpp` (8s range-capped wall memory), `occupancy_manager.cpp` (pose-synchronized Log-Odds 0.42/0.80, raw core `100` vs buffer `95..99` ESDF + 3-tier `/occupancy_markers`)
+- V7/V8 Autopilot HAL (`autopilot_bridge_pkg` & `firmware/esp32_microros`): `px4_offboard_bridge.cpp` (+ VIO quaternion/variances & `ObstacleDistance`), `ardupilot_mavros_bridge.cpp` (+ `GUIDED` ExternalNav & `NaN` invalid `LaserScan` rays), `esp32_microros.ino`
 - Interfaces & Integration: `drone_interfaces/msg/*.msg`, `launch_pkg/launch/*.launch.py`, `system_tests/src/*.cpp`, `run_full_sim_test.py`
 
 Your job is to teach me **every single line** of this codebase until I deeply understand both the C++ syntax and the robotics math/ROS 2 concepts behind it.

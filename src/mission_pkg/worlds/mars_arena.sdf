@@ -159,8 +159,8 @@
           <material><ambient>0.1 0.1 0.12 1</ambient><diffuse>0.1 0.1 0.12 1</diffuse></material>
         </visual>
         <visual name="nose">
-          <pose>0.22 0 0 0 0 0</pose>
-          <geometry><box><size>0.1 0.15 0.06</size></box></geometry>
+          <pose>0.15 0 0 0 0 0</pose>
+          <geometry><box><size>0.06 0.12 0.04</size></box></geometry>
           <material><ambient>0.1 0.8 0.9 1</ambient><diffuse>0.1 0.8 0.9 1</diffuse></material>
         </visual>
         <collision name="collision"><geometry><box><size>0.4 0.4 0.1</size></box></geometry></collision>
@@ -171,9 +171,9 @@
           <topic>/imu/data</topic>
         </sensor>
 
-        <!-- Front Monocular RGB Camera (no depth, no LiDAR) -->
+        <!-- Front Monocular RGB Camera (flush at +0.20m front bumper so nose never blocks FOV & lens never clips walls) -->
         <sensor name="front_camera" type="camera">
-          <pose>0.25 0 0 0 0 0</pose>
+          <pose>0.20 0 0.04 0 0 0</pose>
           <update_rate>30</update_rate>
           <topic>/camera/front/image_raw</topic>
           <camera>
@@ -184,7 +184,7 @@
               <format>R8G8B8</format>
             </image>
             <clip>
-              <near>0.1</near>
+              <near>0.03</near>
               <far>50.0</far>
             </clip>
           </camera>

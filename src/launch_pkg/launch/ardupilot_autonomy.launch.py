@@ -26,6 +26,10 @@ def generate_launch_description():
     gps_denied = LaunchConfiguration('gps_denied')
     esp32_dev = LaunchConfiguration('esp32_dev')
     launch_esp32_agent = LaunchConfiguration('launch_esp32_agent')
+    model_path = LaunchConfiguration('model_path')
+    depth_model_path = LaunchConfiguration('depth_model_path')
+    front_image_topic = LaunchConfiguration('front_image_topic')
+    downward_image_topic = LaunchConfiguration('downward_image_topic')
 
     return LaunchDescription([
         DeclareLaunchArgument('fcu_url', default_value='/dev/serial0:921600'),
@@ -33,6 +37,10 @@ def generate_launch_description():
         DeclareLaunchArgument('gps_denied', default_value='false'),
         DeclareLaunchArgument('esp32_dev', default_value='/dev/ttyUSB0'),
         DeclareLaunchArgument('launch_esp32_agent', default_value='false'),
+        DeclareLaunchArgument('model_path', default_value=''),
+        DeclareLaunchArgument('depth_model_path', default_value=''),
+        DeclareLaunchArgument('front_image_topic', default_value='/camera/front/image_raw'),
+        DeclareLaunchArgument('downward_image_topic', default_value='/camera/downward/image_raw'),
 
         Node(
             package='mavros',
@@ -62,6 +70,10 @@ def generate_launch_description():
                 'use_sim_time': 'false',
                 'use_stub_camera': 'false',
                 'gazebo_color_mode': 'false',
+                'model_path': model_path,
+                'depth_model_path': depth_model_path,
+                'front_image_topic': front_image_topic,
+                'downward_image_topic': downward_image_topic,
             }.items(),
         ),
     ])

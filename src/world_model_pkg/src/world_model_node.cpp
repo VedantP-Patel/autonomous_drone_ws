@@ -37,13 +37,14 @@ public:
     this->declare_parameter("max_tracked_range", 10.0);
     this->declare_parameter("image_width", 640.0);
     this->declare_parameter("hfov_rad", 1.047);
+    this->declare_parameter("pose_topic", "/odom");
 
     enriched_sub_ = this->create_subscription<drone_interfaces::msg::TrackedObjects>(
       "/tracked_objects_enriched", 10,
       std::bind(&WorldModelNode::objects_callback, this, std::placeholders::_1));
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
-      "/odom", 10, [this](const nav_msgs::msg::Odometry & msg) {
+      this->get_parameter("pose_topic").as_string(), 10, [this](const nav_msgs::msg::Odometry & msg) {
         drone_x_ = msg.pose.pose.position.x;
         drone_y_ = msg.pose.pose.position.y;
         const auto & q = msg.pose.pose.orientation;

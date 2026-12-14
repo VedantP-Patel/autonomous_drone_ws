@@ -28,6 +28,7 @@ public:
   ArduPilotMavrosBridge() : Node("ardupilot_mavros_bridge") {
     this->declare_parameter("auto_arm", false);
     this->declare_parameter("gps_denied", false);
+    this->declare_parameter("no_position_mode", false);
     this->declare_parameter("relay_obstacle_scan", true);
     this->declare_parameter("cmd_timeout_sec", 0.5);
 
@@ -56,10 +57,22 @@ public:
         if (!this->get_parameter("gps_denied").as_bool()) {
           return;
         }
+        const auto & p = msg.pose.pose.position;
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
+          return;
+        }
         geometry_msgs::msg::PoseStamped vp;
         vp.header = msg.header;
         vp.header.frame_id = "map";
         vp.pose = msg.pose.pose;
+        const auto & q = vp.pose.orientation;
+        const double qnorm = std::sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
+        if (!std::isfinite(qnorm) || qnorm < 1e-3) {
+          vp.pose.orientation.x = 0.0;
+          vp.pose.orientation.y = 0.0;
+          vp.pose.orientation.z = 0.0;
+          vp.pose.orientation.w = 1.0;
+        }
         mav_vision_pose_pub_->publish(vp);
       });
 
@@ -76,7 +89,13 @@ public:
         scan.angle_max = msg.angle_min + msg.angle_increment * static_cast<float>(msg.ranges.size() - 1);
         scan.range_min = 0.25f;
         scan.range_max = msg.range_max;
-        scan.ranges = msg.ranges;
+        scan.ranges.resize(msg.ranges.size());
+        for (size_t k = 0; k < msg.ranges.size(); ++k) {
+          const bool ray_ok = (k >= msg.valid.size() || msg.valid[k]) &&
+            std::isfinite(msg.ranges[k]) && msg.ranges[k] > 0.1f;
+          // Emit NaN for invalid rays so ArduPilot never mistakes dark/unmeasured sectors for open free space
+          scan.ranges[k] = ray_ok ? msg.ranges[k] : std::numeric_limits<float>::quiet_NaN();
+        }
         mav_obstacle_pub_->publish(scan);
       });
 
@@ -160,7 +179,8 @@ private:
     if (!this->get_parameter("auto_arm").as_bool() || !fcu_state_.connected) {
       return;
     }
-    const std::string target_mode = this->get_parameter("gps_denied").as_bool()
+    // EKF3 ExternalNav (/mavros/vision_pose/pose + EK3_SRC1_POSXY=6) uses GUIDED (GUIDED_NOGPS rejects velocity setpoints)
+    const std::string target_mode = this->get_parameter("no_position_mode").as_bool()
       ? "GUIDED_NOGPS" : "GUIDED";
 
     if (fcu_state_.mode != target_mode && mode_client_->service_is_ready()) {

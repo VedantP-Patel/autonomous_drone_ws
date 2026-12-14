@@ -39,6 +39,7 @@ if(px4_msgs_FOUND)
     ${nav_msgs_TARGETS}
     ${sensor_msgs_TARGETS}
     ${std_msgs_TARGETS}
+    ${drone_interfaces_TARGETS}
     ${px4_msgs_TARGETS}
   )
   install(TARGETS px4_offboard_bridge

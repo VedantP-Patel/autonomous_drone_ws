@@ -11,10 +11,15 @@
 #include "nav_msgs/msg/odometry.hpp"
 #include "sensor_msgs/msg/battery_state.hpp"
 #include "std_msgs/msg/bool.hpp"
+#include "drone_interfaces/msg/mono_scan.hpp"
 
 #include "px4_msgs/msg/battery_status.hpp"
 #include "px4_msgs/msg/landing_target_pose.hpp"
 #include "px4_msgs/msg/offboard_control_mode.hpp"
+#if __has_include("px4_msgs/msg/obstacle_distance.hpp")
+#include "px4_msgs/msg/obstacle_distance.hpp"
+#define HAVE_PX4_OBSTACLE_DISTANCE 1
+#endif
 #include "px4_msgs/msg/trajectory_setpoint.hpp"
 #include "px4_msgs/msg/vehicle_command.hpp"
 #include "px4_msgs/msg/vehicle_land_detected.hpp"
@@ -31,6 +36,7 @@ public:
   Px4OffboardBridge() : Node("px4_offboard_bridge") {
     this->declare_parameter("auto_arm", false);
     this->declare_parameter("relay_visual_odom", false);
+    this->declare_parameter("relay_obstacle_scan", true);
     this->declare_parameter("cmd_timeout_sec", 0.5);
 
     auto px4_qos = rclcpp::SensorDataQoS();
@@ -97,24 +103,79 @@ public:
         if (!this->get_parameter("relay_visual_odom").as_bool()) {
           return;
         }
+        const auto & p = msg.pose.pose.position;
+        const auto & v = msg.twist.twist.linear;
+        const auto & q = msg.pose.pose.orientation;
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
+            !std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z))
+        {
+          return;
+        }
         px4_msgs::msg::VehicleOdometry vo{};
         vo.timestamp = now_us();
         vo.timestamp_sample = vo.timestamp;
         vo.pose_frame = px4_msgs::msg::VehicleOdometry::POSE_FRAME_NED;
         // ROS ENU -> PX4 NED
         vo.position = {
-          static_cast<float>(msg.pose.pose.position.y),
-          static_cast<float>(msg.pose.pose.position.x),
-          static_cast<float>(-msg.pose.pose.position.z)
+          static_cast<float>(p.y),
+          static_cast<float>(p.x),
+          static_cast<float>(-p.z)
         };
+        const double yaw_enu = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+        const double yaw_ned = (kPi * 0.5) - yaw_enu;
+        if (std::isfinite(yaw_ned)) {
+          vo.q = {
+            static_cast<float>(std::cos(yaw_ned * 0.5)), 0.0f, 0.0f,
+            static_cast<float>(std::sin(yaw_ned * 0.5))
+          };
+        } else {
+          vo.q = {1.0f, 0.0f, 0.0f, 0.0f};
+        }
         vo.velocity_frame = px4_msgs::msg::VehicleOdometry::VELOCITY_FRAME_NED;
         vo.velocity = {
-          static_cast<float>(msg.twist.twist.linear.y),
-          static_cast<float>(msg.twist.twist.linear.x),
-          static_cast<float>(-msg.twist.twist.linear.z)
+          static_cast<float>(v.y),
+          static_cast<float>(v.x),
+          static_cast<float>(-v.z)
         };
+        vo.position_variance = {0.05f, 0.05f, 0.25f};
+        vo.orientation_variance = {0.15f, 0.15f, 0.25f};
+        vo.velocity_variance = {0.04f, 0.04f, 0.12f};
         px4_vio_pub_->publish(vo);
       });
+
+#ifdef HAVE_PX4_OBSTACLE_DISTANCE
+    mono_scan_sub_ = this->create_subscription<drone_interfaces::msg::MonoScan>(
+      "/mono_scan", 10, [this](const drone_interfaces::msg::MonoScan & msg) {
+        if (!this->get_parameter("relay_obstacle_scan").as_bool() || msg.ranges.empty()) {
+          return;
+        }
+        px4_msgs::msg::ObstacleDistance od{};
+        od.timestamp = now_us();
+        od.frame = px4_msgs::msg::ObstacleDistance::MAV_FRAME_BODY_FRD;
+        od.sensor_type = px4_msgs::msg::ObstacleDistance::MAV_DISTANCE_SENSOR_UNKNOWN;
+        od.distances.fill(std::numeric_limits<uint16_t>::max());
+        od.increment = 5.0f;
+        od.min_distance = 25;
+        od.max_distance = static_cast<uint16_t>(std::clamp(msg.range_max * 100.0f, 100.0f, 10000.0f));
+        od.angle_offset = 0.0f;
+        for (size_t k = 0; k < msg.ranges.size(); ++k) {
+          if (k < msg.valid.size() && !msg.valid[k]) continue;
+          const float r = msg.ranges[k];
+          if (!std::isfinite(r) || r <= 0.1f) continue;
+          // FLU azimuth (+left) -> FRD clockwise bearing (-flu) wrapped [0, 360)
+          const double az_flu = msg.angle_min + (static_cast<double>(k) + 0.5) * msg.angle_increment;
+          double deg = -az_flu * (180.0 / kPi);
+          while (deg < 0.0) deg += 360.0;
+          while (deg >= 360.0) deg -= 360.0;
+          const size_t bin = static_cast<size_t>(deg / 5.0) % 72;
+          const uint16_t cm = static_cast<uint16_t>(std::clamp(r * 100.0f, 25.0f, 10000.0f));
+          od.distances[bin] = std::min(od.distances[bin], cm);
+        }
+        px4_obs_pub_->publish(od);
+      });
+    px4_obs_pub_ = this->create_publisher<px4_msgs::msg::ObstacleDistance>(
+      "/fmu/in/obstacle_distance", 10);
+#endif
 
     odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>("/odom", 10);
     bat_pub_ = this->create_publisher<sensor_msgs::msg::BatteryState>("/battery", 10);
@@ -235,6 +296,10 @@ private:
   rclcpp::Publisher<px4_msgs::msg::VehicleCommand>::SharedPtr veh_cmd_pub_;
   rclcpp::Publisher<px4_msgs::msg::LandingTargetPose>::SharedPtr landing_target_pub_;
   rclcpp::Publisher<px4_msgs::msg::VehicleOdometry>::SharedPtr px4_vio_pub_;
+#ifdef HAVE_PX4_OBSTACLE_DISTANCE
+  rclcpp::Subscription<drone_interfaces::msg::MonoScan>::SharedPtr mono_scan_sub_;
+  rclcpp::Publisher<px4_msgs::msg::ObstacleDistance>::SharedPtr px4_obs_pub_;
+#endif
 
   rclcpp::TimerBase::SharedPtr timer_;
   geometry_msgs::msg::TwistStamped last_cmd_{};

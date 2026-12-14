@@ -87,9 +87,14 @@ private:
       if (obj.height > 0) {
         if (obj.label == "wall") {
           const double y_bot = static_cast<double>(obj.y + obj.height);
-          if (obj.y <= 8 && y_bot >= img_h - 8) {
-            // Wall fills full vertical FOV: close (< 1.1 m)
-            distance = 0.85;
+          if (y_bot >= img_h - 14) {
+            // Floor contact lies BELOW camera VFOV: bottom-edge IPM is an upper bound (never assume 0.85m for tall 10m walls)
+            const double depress_bot = (has_imu_ ? pitch_rad_ : 0.0) + std::atan((y_bot - cy) / fy);
+            const double fov_bound = (has_odom_ && drone_z_ > 0.45 && depress_bot > 0.055)
+              ? std::clamp(drone_z_ / std::tan(depress_bot), min_distance, 25.0)
+              : 25.0;
+            const double wall_close = wall_k / static_cast<double>(std::max(1, obj.height));
+            distance = std::min(fov_bound, std::clamp(wall_close * 1.4, 1.35, 3.2));
           } else if (has_odom_ && drone_z_ > 0.45) {
             // Pure floor-contact IPM independent of wall height (works for 2m indoor or 10m towers)
             if (y_bot <= horizon_y + 24.0) {

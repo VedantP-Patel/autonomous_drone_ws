@@ -7,7 +7,7 @@ State estimation, distance estimation, local mapping, and path execution package
 ### 1. `distance_fusion_node` (`src/distance_fusion_node.cpp`)
 - **Subscribes:** `/tracked_objects` (`drone_interfaces::msg::TrackedObjects`), `/odom` (`nav_msgs::msg::Odometry`), `/imu/data` (`sensor_msgs::msg::Imu`), `/camera/front/camera_info` (`sensor_msgs::msg::CameraInfo`)
 - **Publishes:** `/tracked_objects_enriched` (`drone_interfaces::msg::TrackedObjects`)
-- **Behavior:** Computes pinhole distances (`500/h` for `person`, `1040/h` for `pillar`) and pure floor-contact IPM (`fy=554.3` on `640x480`, horizon-checked so distant `>15m` `"wall"` crops with `y_bot <= horizon_y + 24` report `25.0 m` / `threat=0.0` instead of hallucinating close walls).
+- **Behavior:** Computes pinhole distances (`500/h` for `person`, `1040/h` for `pillar`) and lower-FOV-safe floor-contact IPM (`fy=554.3` on `640x480`, rejecting `y_bot <= horizon_y + 24` as `25.0 m` and bounding bottom-clipped `y_bot >= img_h - 14` walls cleanly to `<= 3.2 m` instead of `5.8 m`).
 - **Parameters:** `distance_k` (`500.0`), `min_distance` (`0.2` m), `velocity_scale` (`0.02`)
 
 ### 2. `state_estimator` (`src/state_estimator.cpp`)

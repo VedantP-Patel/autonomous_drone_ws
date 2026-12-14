@@ -38,6 +38,7 @@ public:
     this->declare_parameter("log_odds_thresh", 0.80);
     this->declare_parameter("log_odds_min", -2.0);
     this->declare_parameter("log_odds_max", 3.0);
+    this->declare_parameter("pose_topic", "/odom");
 
     const int sz = std::clamp(static_cast<int>(this->get_parameter("grid_size").as_int()), 10, 400);
     init_grid_storage(sz);
@@ -53,7 +54,7 @@ public:
       });
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
-      "/odom", 10, [this](const nav_msgs::msg::Odometry & msg) {
+      this->get_parameter("pose_topic").as_string(), 10, [this](const nav_msgs::msg::Odometry & msg) {
         drone_x_ = msg.pose.pose.position.x;
         drone_y_ = msg.pose.pose.position.y;
         const auto & q = msg.pose.pose.orientation;
@@ -328,8 +329,12 @@ private:
       for (int x = 0; x < size; ++x) {
         const double d_m = static_cast<double>(drow[x]) * res;
         int8_t cost = 0;
-        if (d_m <= robot_r) {
-          cost = 100;
+        if (frow[x] == 0) {
+          cost = 100;  // Hard physical obstacle core (strictly untraversable)
+        } else if (d_m <= robot_r) {
+          // Soft lethal buffer (95..99) allows radial outward escape without wall-tunneling
+          const double t = std::clamp(d_m / std::max(0.05, robot_r), 0.0, 1.0);
+          cost = static_cast<int8_t>(std::clamp(std::round(99.0 - 4.0 * t), 95.0, 99.0));
         } else if (d_m < infl_r) {
           const double ratio = std::clamp((infl_r - d_m) / infl_span, 0.0, 1.0);
           cost = static_cast<int8_t>(std::clamp(15.0 + 78.0 * std::pow(ratio, 1.35), 15.0, 93.0));

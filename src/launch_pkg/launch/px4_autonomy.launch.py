@@ -23,6 +23,10 @@ def generate_launch_description():
     launch_agent = LaunchConfiguration('launch_agent')
     esp32_dev = LaunchConfiguration('esp32_dev')
     launch_esp32_agent = LaunchConfiguration('launch_esp32_agent')
+    model_path = LaunchConfiguration('model_path')
+    depth_model_path = LaunchConfiguration('depth_model_path')
+    front_image_topic = LaunchConfiguration('front_image_topic')
+    downward_image_topic = LaunchConfiguration('downward_image_topic')
 
     return LaunchDescription([
         DeclareLaunchArgument('serial_dev', default_value='/dev/serial0'),
@@ -32,6 +36,10 @@ def generate_launch_description():
         DeclareLaunchArgument('launch_agent', default_value='true'),
         DeclareLaunchArgument('esp32_dev', default_value='/dev/ttyUSB0'),
         DeclareLaunchArgument('launch_esp32_agent', default_value='false'),
+        DeclareLaunchArgument('model_path', default_value=''),
+        DeclareLaunchArgument('depth_model_path', default_value=''),
+        DeclareLaunchArgument('front_image_topic', default_value='/camera/front/image_raw'),
+        DeclareLaunchArgument('downward_image_topic', default_value='/camera/downward/image_raw'),
 
         ExecuteProcess(
             cmd=['MicroXRCEAgent', 'serial', '--dev', serial_dev, '-b', baud],
@@ -60,6 +68,10 @@ def generate_launch_description():
                 'use_sim_time': 'false',
                 'use_stub_camera': 'false',
                 'gazebo_color_mode': 'false',
+                'model_path': model_path,
+                'depth_model_path': depth_model_path,
+                'front_image_topic': front_image_topic,
+                'downward_image_topic': downward_image_topic,
             }.items(),
         ),
     ])

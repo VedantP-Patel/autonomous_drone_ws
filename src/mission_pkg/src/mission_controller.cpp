@@ -10,6 +10,7 @@
 #include "geometry_msgs/msg/point_stamped.hpp"
 #include "geometry_msgs/msg/transform_stamped.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
+#include "nav_msgs/msg/occupancy_grid.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "nav_msgs/msg/path.hpp"
 #include "sensor_msgs/msg/battery_state.hpp"
@@ -18,6 +19,7 @@
 #include "tf2_ros/transform_broadcaster.hpp"
 #include "drone_interfaces/msg/flow_status.hpp"
 #include "drone_interfaces/msg/mission_state.hpp"
+#include "drone_interfaces/msg/mono_scan.hpp"
 
 using namespace std::chrono_literals;
 
@@ -73,12 +75,16 @@ public:
     avoid_enter_time_(0, 0, RCL_ROS_TIME),
     last_path_time_(0, 0, RCL_ROS_TIME),
     last_flow_time_(0, 0, RCL_ROS_TIME),
+    last_grid_time_(0, 0, RCL_ROS_TIME),
+    last_scan_time_(0, 0, RCL_ROS_TIME),
     last_landing_target_time_(0, 0, RCL_ROS_TIME),
     last_odom_time_(0, 0, RCL_ROS_TIME),
     last_progress_time_(0, 0, RCL_ROS_TIME),
     state_(MissionState::TAKEOFF),
     resume_state_(MissionState::TAKEOFF)
   {
+    this->declare_parameter("pose_topic", "/odom");
+
     cmd_pub_ = this->create_publisher<geometry_msgs::msg::TwistStamped>("/cmd_vel", 10);
     mission_wp_pub_ = this->create_publisher<geometry_msgs::msg::Point>("/mission_waypoint", 10);
     mission_state_pub_ = this->create_publisher<drone_interfaces::msg::MissionState>("/mission_state", 10);
@@ -86,7 +92,7 @@ public:
     tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
-      "/odom", 10, [this](const nav_msgs::msg::Odometry & msg) {
+      this->get_parameter("pose_topic").as_string(), 10, [this](const nav_msgs::msg::Odometry & msg) {
         current_x_ = msg.pose.pose.position.x;
         current_y_ = msg.pose.pose.position.y;
         current_z_ = msg.pose.pose.position.z;
@@ -123,6 +129,10 @@ public:
     this->declare_parameter("freeze_timeout", 0.5);
     this->declare_parameter("hover_timeout", 1.0);
     this->declare_parameter("emergency_timeout", 3.0);
+    this->declare_parameter("safety_bubble_cost", 65.0);
+    this->declare_parameter("safety_repulsion_gain", 0.75);
+    this->declare_parameter("min_scan_brake_dist", 0.75);
+    this->declare_parameter("min_scan_slow_dist", 1.15);
 
     home_ = {0.0, 0.0, this->get_parameter("takeoff_alt").as_double()};
 
@@ -177,6 +187,18 @@ public:
         latest_flow_ = msg;
         last_flow_time_ = this->now();
         has_flow_ = true;
+      });
+
+    grid_sub_ = this->create_subscription<nav_msgs::msg::OccupancyGrid>(
+      "/occupancy_grid", 10, [this](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
+        latest_grid_ = msg;
+        last_grid_time_ = this->now();
+      });
+
+    scan_sub_ = this->create_subscription<drone_interfaces::msg::MonoScan>(
+      "/mono_scan", 10, [this](const drone_interfaces::msg::MonoScan::SharedPtr msg) {
+        latest_scan_ = msg;
+        last_scan_time_ = this->now();
       });
 
     landing_target_sub_ = this->create_subscription<geometry_msgs::msg::PointStamped>(
@@ -242,6 +264,169 @@ private:
     params_.emergency_timeout = this->get_parameter("emergency_timeout").as_double();
   }
 
+  int sample_grid_cost(double wx, double wy) const {
+    if (!latest_grid_ || (this->now() - last_grid_time_).seconds() > 1.5) {
+      return -1;
+    }
+    const auto & g = *latest_grid_;
+    const int gx = static_cast<int>(std::floor((wx - g.info.origin.position.x) / g.info.resolution));
+    const int gy = static_cast<int>(std::floor((wy - g.info.origin.position.y) / g.info.resolution));
+    if (gx < 0 || gx >= static_cast<int>(g.info.width) ||
+        gy < 0 || gy >= static_cast<int>(g.info.height))
+    {
+      return -1;
+    }
+    return static_cast<int>(g.data[static_cast<size_t>(gy * static_cast<int>(g.info.width) + gx)]);
+  }
+
+  void compute_esdf_repulsion(double & rep_wx, double & rep_wy, int & max_cost) const {
+    rep_wx = 0.0;
+    rep_wy = 0.0;
+    max_cost = sample_grid_cost(current_x_, current_y_);
+    if (max_cost < 0 || !latest_grid_) {
+      return;
+    }
+    const double res = latest_grid_->info.resolution;
+    const double min_cost_trig = this->get_parameter("safety_bubble_cost").as_double();
+    const double rep_gain = this->get_parameter("safety_repulsion_gain").as_double();
+
+    // Central difference gradient of ESDF cost (-nabla cost points into open space)
+    const int cx_p = std::max(0, sample_grid_cost(current_x_ + res, current_y_));
+    const int cx_m = std::max(0, sample_grid_cost(current_x_ - res, current_y_));
+    const int cy_p = std::max(0, sample_grid_cost(current_x_, current_y_ + res));
+    const int cy_m = std::max(0, sample_grid_cost(current_x_, current_y_ - res));
+    max_cost = std::max({max_cost, cx_p, cx_m, cy_p, cy_m});
+    if (max_cost < min_cost_trig) {
+      return;
+    }
+
+    double gx = -static_cast<double>(cx_p - cx_m);
+    double gy = -static_cast<double>(cy_p - cy_m);
+    double g_norm = std::hypot(gx, gy);
+    if (g_norm < 1e-3) {
+      int best_c = 101;
+      for (int dx = -2; dx <= 2; ++dx) {
+        for (int dy = -2; dy <= 2; ++dy) {
+          if (dx == 0 && dy == 0) continue;
+          const int c = sample_grid_cost(current_x_ + dx * res, current_y_ + dy * res);
+          if (c >= 0 && c < best_c) {
+            best_c = c;
+            gx = static_cast<double>(dx);
+            gy = static_cast<double>(dy);
+          }
+        }
+      }
+      g_norm = std::hypot(gx, gy);
+    }
+    if (g_norm > 1e-3) {
+      const double scale = std::clamp(
+        (static_cast<double>(max_cost) - min_cost_trig) / std::max(1.0, 100.0 - min_cost_trig),
+        0.0, 1.0);
+      rep_wx = (gx / g_norm) * rep_gain * scale;
+      rep_wy = (gy / g_norm) * rep_gain * scale;
+    }
+  }
+
+  double min_scan_front(double half_angle_rad, double & open_side_sign) const {
+    open_side_sign = 1.0;
+    if (!latest_scan_ || (this->now() - last_scan_time_).seconds() > 0.8 || latest_scan_->ranges.empty()) {
+      return 99.0;
+    }
+    double r_min = 99.0;
+    double left_sum = 0.0, right_sum = 0.0;
+    int left_cnt = 0, right_cnt = 0;
+    for (size_t k = 0; k < latest_scan_->ranges.size(); ++k) {
+      if (k < latest_scan_->valid.size() && !latest_scan_->valid[k]) {
+        continue;
+      }
+      const float r = latest_scan_->ranges[k];
+      if (!std::isfinite(r) || r <= 0.1f) continue;
+      const double az = latest_scan_->angle_min + (static_cast<double>(k) + 0.5) * latest_scan_->angle_increment;
+      if (az >= 0.0) {
+        left_sum += r;
+        left_cnt++;
+      } else {
+        right_sum += r;
+        right_cnt++;
+      }
+      if (std::abs(az) <= half_angle_rad && r < r_min) {
+        r_min = r;
+      }
+    }
+    if (left_cnt > 0 && right_cnt > 0) {
+      open_side_sign = ((left_sum / left_cnt) >= (right_sum / right_cnt)) ? 1.0 : -1.0;
+    }
+    return r_min;
+  }
+
+  void apply_safety_bubble(geometry_msgs::msg::TwistStamped & cmd, bool flow_fresh) const {
+    const double cos_y = std::cos(current_yaw_);
+    const double sin_y = std::sin(current_yaw_);
+    double vx_w = cmd.twist.linear.x * cos_y - cmd.twist.linear.y * sin_y;
+    double vy_w = cmd.twist.linear.x * sin_y + cmd.twist.linear.y * cos_y;
+
+    double rep_wx = 0.0, rep_wy = 0.0;
+    int local_cost = -1;
+    compute_esdf_repulsion(rep_wx, rep_wy, local_cost);
+    const double min_cost_trig = this->get_parameter("safety_bubble_cost").as_double();
+    const double r_norm = std::hypot(rep_wx, rep_wy);
+    if (local_cost >= min_cost_trig && r_norm > 1e-4) {
+      const double nx = rep_wx / r_norm;
+      const double ny = rep_wy / r_norm;
+      const double v_outward = vx_w * nx + vy_w * ny;
+      const double allow_inward = (local_cost >= 90)
+        ? 0.0
+        : 0.45 * (100.0 - static_cast<double>(local_cost)) / std::max(1.0, 100.0 - min_cost_trig);
+      if (v_outward < -allow_inward) {
+        const double corr = -allow_inward - v_outward;
+        vx_w += corr * nx;
+        vy_w += corr * ny;
+      }
+      vx_w += rep_wx;
+      vy_w += rep_wy;
+    }
+
+    const int ahead_cost = sample_grid_cost(current_x_ + vx_w * 0.35, current_y_ + vy_w * 0.35);
+    if (ahead_cost >= 95 && r_norm > 1e-4) {
+      const double nx = rep_wx / r_norm;
+      const double ny = rep_wy / r_norm;
+      const double v_outward = vx_w * nx + vy_w * ny;
+      if (v_outward < 0.0) {
+        vx_w -= v_outward * nx;
+        vy_w -= v_outward * ny;
+      }
+    }
+
+    double bx = vx_w * cos_y + vy_w * sin_y;
+    double by = -vx_w * sin_y + vy_w * cos_y;
+
+    double open_side = 1.0;
+    const double scan_r = min_scan_front(0.50, open_side);
+    const double slow_d = this->get_parameter("min_scan_slow_dist").as_double();
+    const double brake_d = this->get_parameter("min_scan_brake_dist").as_double();
+    if (scan_r < slow_d) {
+      const double allow_scale = std::clamp((scan_r - brake_d) / std::max(0.1, slow_d - brake_d), 0.0, 1.0);
+      if (bx > 0.0) {
+        bx *= allow_scale;
+      }
+      if (scan_r < brake_d) {
+        bx = std::min(bx, -0.35);
+        by += 0.45 * open_side;
+      }
+    }
+    if (flow_fresh && latest_flow_.texture_dropout && bx > 0.35) {
+      bx = 0.35;
+    }
+
+    const double h_norm = std::hypot(bx, by);
+    if (h_norm > params_.max_speed && h_norm > 1e-4) {
+      bx *= (params_.max_speed / h_norm);
+      by *= (params_.max_speed / h_norm);
+    }
+    cmd.twist.linear.x = bx;
+    cmd.twist.linear.y = by;
+  }
+
   Waypoint select_lookahead(const Waypoint & goal) const {
     if (!has_path_ || !latest_path_ || latest_path_->poses.empty() ||
         (this->now() - last_path_time_).seconds() > 1.5)
@@ -254,7 +439,11 @@ private:
       return goal;
     }
 
-    // Find closest vertex on the path so we never pick a carrot behind the drone
+    const int local_cost = sample_grid_cost(current_x_, current_y_);
+    const double active_lookahead = (local_cost >= 40)
+      ? std::min(params_.lookahead_dist, 0.85)
+      : params_.lookahead_dist;
+
     size_t closest_idx = 0;
     double best_d = std::hypot(poses[0].pose.position.x - current_x_, poses[0].pose.position.y - current_y_);
     for (size_t i = 1; i < poses.size(); ++i) {
@@ -267,7 +456,7 @@ private:
 
     for (size_t i = closest_idx + 1; i < poses.size(); ++i) {
       const double d = std::hypot(poses[i].pose.position.x - current_x_, poses[i].pose.position.y - current_y_);
-      if (d >= params_.lookahead_dist) {
+      if (d >= active_lookahead) {
         return {poses[i].pose.position.x, poses[i].pose.position.y, goal.z};
       }
     }
@@ -299,11 +488,11 @@ private:
       cmd.twist.angular.z = std::clamp(
         params_.kp_yaw * yaw_error, -params_.max_yaw_rate, params_.max_yaw_rate);
 
-      // Look-where-you-fly yaw gate: pivot cleanly onto corridor before accelerating into unmapped FOV
+      // Look-where-you-fly yaw gate: strictly inside 30 deg camera half-FOV (0.42 rad = 24 deg)
       const double abs_yaw = std::abs(yaw_error);
       double vx = params_.kp * body_ex;
       double vy = params_.kp * body_ey;
-      if (abs_yaw > 0.62) {
+      if (abs_yaw > 0.42) {
         const double h_norm = std::hypot(vx, vy);
         const double cap = 0.14;
         if (h_norm > cap && h_norm > 1e-4) {
@@ -418,6 +607,10 @@ private:
       (this->now() - last_path_time_).seconds() < 1.5;
     const bool flow_fresh = has_flow_ && (this->now() - last_flow_time_).seconds() < 0.8;
     const bool flow_urgent = flow_fresh && latest_flow_.obstacle_looming && latest_flow_.center_ttc < 0.90f;
+    double scan_open_side = 1.0;
+    const double scan_r_min = min_scan_front(0.50, scan_open_side);
+    const double brake_d = this->get_parameter("min_scan_brake_dist").as_double();
+    const bool scan_urgent = (scan_r_min <= brake_d);
 
     // Timeout-differentiated stall guard: never disable stall detection during pinned yawing
     bool stalled = false;
@@ -442,21 +635,28 @@ private:
       has_progress_anchor_ = false;
     }
 
-    // Let A* B-spline planner handle detours cleanly; trigger reflex only on imminent flow/stall/unplanned threat
-    const bool emergency_avoid = flow_urgent || stalled || (collision_warning_ && !path_fresh);
-    const bool avoid_cooldown_ok = !has_avoided_ || (this->now() - last_avoid_time_).seconds() > 3.5;
+    // Trigger avoidance reflex on imminent flow/scan, stall, or unplanned tracked/collision threat
+    const bool emergency_avoid = flow_urgent || scan_urgent || stalled ||
+      ((collision_warning_ || obstacle_detected_) && (!path_fresh || scan_r_min < 1.15));
+    const double cooldown_s = (stalled || scan_urgent) ? 1.5 : 3.5;
+    const bool avoid_cooldown_ok = !has_avoided_ || (this->now() - last_avoid_time_).seconds() > cooldown_s;
     bool just_entered_avoid = false;
     if (emergency_avoid &&
         state_ != MissionState::TAKEOFF &&
+        state_ != MissionState::HOVER &&
         state_ != MissionState::LAND &&
         state_ != MissionState::RETURN_HOME &&
         state_ != MissionState::AVOID_OBSTACLE &&
         avoid_cooldown_ok)
     {
       resume_state_ = state_;
-      avoid_from_stall_ = stalled;
-      avoid_steer_sign_ = (flow_fresh && latest_flow_.steer_bias >= 0.0f) ? 1.0 : -1.0;
-      double ox = stalled ? -0.9 : avoidance_offset_.x;
+      avoid_from_stall_ = stalled || scan_urgent;
+      if (flow_fresh && std::abs(latest_flow_.steer_bias) > 0.12f) {
+        avoid_steer_sign_ = (latest_flow_.steer_bias >= 0.0f) ? 1.0 : -1.0;
+      } else {
+        avoid_steer_sign_ = scan_open_side;
+      }
+      double ox = avoid_from_stall_ ? -0.9 : avoidance_offset_.x;
       double oy = avoidance_offset_.y;
       if (oy == 0.0 && avoidance_offset_.z == 0.0) {
         oy = 1.2 * avoid_steer_sign_;
@@ -470,8 +670,33 @@ private:
       const double oz = avoidance_offset_.z;
       const double cos_y = std::cos(current_yaw_);
       const double sin_y = std::sin(current_yaw_);
-      avoid_target_.x = current_x_ + (ox * cos_y - oy * sin_y);
-      avoid_target_.y = current_y_ + (ox * sin_y + oy * cos_y);
+
+      const std::pair<double, double> cands[4] = {
+        {ox, oy},
+        {0.0, 1.35 * avoid_steer_sign_},
+        {0.0, -1.35 * avoid_steer_sign_},
+        {-0.95, 0.45 * avoid_steer_sign_}
+      };
+      double best_wx = current_x_ + (ox * cos_y - oy * sin_y);
+      double best_wy = current_y_ + (ox * sin_y + oy * cos_y);
+      int best_c = 101;
+      for (const auto & cand : cands) {
+        const double wx = current_x_ + (cand.first * cos_y - cand.second * sin_y);
+        const double wy = current_y_ + (cand.first * sin_y + cand.second * cos_y);
+        const int c = sample_grid_cost(wx, wy);
+        if (c < 0) {
+          best_wx = wx;
+          best_wy = wy;
+          break;
+        }
+        if (c < best_c) {
+          best_c = c;
+          best_wx = wx;
+          best_wy = wy;
+        }
+      }
+      avoid_target_.x = best_wx;
+      avoid_target_.y = best_wy;
       avoid_target_.z = std::clamp(current_z_ + oz, 1.5, 3.2);
       avoid_enter_time_ = this->now();
       has_avoid_target_ = true;
@@ -610,6 +835,14 @@ private:
       }
     }
 
+    // 20 Hz Reactive ESDF + Pseudo-LiDAR Safety Bubble during horizontal flight
+    if (state_ == MissionState::FLY_TO_WAYPOINT ||
+        state_ == MissionState::RETURN_HOME ||
+        state_ == MissionState::AVOID_OBSTACLE)
+    {
+      apply_safety_bubble(cmd, flow_fresh);
+    }
+
     // S-curve velocity slew limiting (smooth flight, protects motors & camera stabilization)
     const double max_dv = std::max(params_.max_accel, params_.max_speed * 2.5) * 0.05;
     auto slew = [max_dv](double target, double & prev) {
@@ -640,6 +873,8 @@ private:
   rclcpp::Subscription<geometry_msgs::msg::Point>::SharedPtr avoid_offset_sub_;
   rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr path_sub_;
   rclcpp::Subscription<drone_interfaces::msg::FlowStatus>::SharedPtr flow_sub_;
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr grid_sub_;
+  rclcpp::Subscription<drone_interfaces::msg::MonoScan>::SharedPtr scan_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PointStamped>::SharedPtr landing_target_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr land_detected_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
@@ -649,6 +884,8 @@ private:
   rclcpp::Time avoid_enter_time_;
   rclcpp::Time last_path_time_;
   rclcpp::Time last_flow_time_;
+  rclcpp::Time last_grid_time_;
+  rclcpp::Time last_scan_time_;
   rclcpp::Time last_landing_target_time_;
   rclcpp::Time last_odom_time_;
   rclcpp::Time last_progress_time_;
@@ -660,6 +897,8 @@ private:
   Waypoint avoid_target_{0.0, 0.0, 2.0};
   geometry_msgs::msg::Point avoidance_offset_{};
   nav_msgs::msg::Path::SharedPtr latest_path_;
+  nav_msgs::msg::OccupancyGrid::SharedPtr latest_grid_;
+  drone_interfaces::msg::MonoScan::SharedPtr latest_scan_;
   drone_interfaces::msg::FlowStatus latest_flow_{};
   geometry_msgs::msg::PointStamped landing_target_{};
 

@@ -24,6 +24,6 @@ ros2 launch launch_pkg simulation.launch.py
 # Terminal 2 (run a test scenario)
 ros2 run system_tests obstacle_test
 
-# Or run the full workspace verification suite (`Tests 1a–10c`):
+# Or run the full 26-check workspace verification suite (`Tests 1a–11d`):
 python3 ~/autonomous_drone_ws/run_full_sim_test.py
 ```

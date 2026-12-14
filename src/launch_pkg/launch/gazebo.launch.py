@@ -69,7 +69,9 @@ def generate_launch_description():
                 '/gz_cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist',
                 '/moving_person_cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist',
                 '/camera/front/image_raw@sensor_msgs/msg/Image[gz.msgs.Image',
+                '/camera/front/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo',
                 '/camera/downward/image_raw@sensor_msgs/msg/Image[gz.msgs.Image',
+                '/camera/downward/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo',
             ],
             remappings=[('/world/mars_arena/clock', '/clock')],
             output='screen'

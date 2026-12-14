@@ -42,6 +42,7 @@ public:
     this->declare_parameter("threat_threshold", 0.5);
     this->declare_parameter("object_stale_timeout", 1.0);
     this->declare_parameter("min_dwell_sec", 0.6);
+    this->declare_parameter("pose_topic", "/odom");
 
     collision_sub_ = this->create_subscription<std_msgs::msg::Bool>(
       "/collision_warning", 10, [this](const std_msgs::msg::Bool & msg) {
@@ -71,7 +72,7 @@ public:
       });
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
-      "/odom", 10, [this](const nav_msgs::msg::Odometry & msg) {
+      this->get_parameter("pose_topic").as_string(), 10, [this](const nav_msgs::msg::Odometry & msg) {
         drone_x_ = msg.pose.pose.position.x;
         drone_y_ = msg.pose.pose.position.y;
         const auto & q = msg.pose.pose.orientation;

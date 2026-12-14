@@ -49,6 +49,7 @@ class SimTestHarness(Node):
 
         self.det_pub = self.create_publisher(Detections, '/detections', 10)
         self.mono_scan_pub = self.create_publisher(MonoScan, '/mono_scan', 10)
+        self.occ_pub = self.create_publisher(OccupancyGrid, '/occupancy_grid', 10)
         self.wp_pub = self.create_publisher(Point, '/mission_waypoint', 10)
         self.bat_pub = self.create_publisher(BatteryState, '/battery', 10)
         self.warn_pub = self.create_publisher(Bool, '/collision_warning', 10)
@@ -176,6 +177,15 @@ def spin_for(node: Node, seconds: float):
     end = time.time() + seconds
     while time.time() < end:
         rclpy.spin_once(node, timeout_sec=0.05)
+
+
+def wait_for_subs(node: Node, pubs, timeout: float = 4.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if all(p.get_subscription_count() >= 1 for p in pubs):
+            return True
+        rclpy.spin_once(node, timeout_sec=0.05)
+    return False
 
 
 def render_downsampled_grid(occ: OccupancyGrid, step: int = 6) -> str:
@@ -352,17 +362,21 @@ def run_suite() -> int:
         subprocess.Popen(['ros2', 'run', 'isdc_autonomy', 'mission_controller'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
     ]
     try:
-        spin_for(node, 1.0)
+        spin_for(node, 0.3)
+        wait_for_subs(node, [node.odom_pub])
         odom = Odometry()
         odom.header.frame_id = 'odom'
         odom.pose.pose.position.z = 2.0
         odom.pose.pose.orientation.w = 1.0
-        for _ in range(10):
+        node.last_cmd = None
+        for _ in range(60):
             odom.header.stamp = node.get_clock().now().to_msg()
             node.odom_pub.publish(odom)
             spin_for(node, 0.05)
+            if node.last_cmd is not None:
+                break
 
-        spin_for(node, 3.6)
+        spin_for(node, 3.8)
         check('Test 6: Odometry Watchdog (FREEZE -> HOVER -> EMERGENCY_LAND)', node.last_cmd is not None and node.last_cmd.twist.linear.z < -0.1)
     finally:
         mc_wd = wd_procs[0]
@@ -471,7 +485,7 @@ def run_suite() -> int:
         subprocess.Popen(['ros2', 'run', 'planning_pkg', 'path_planner'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
     ]
     try:
-        spin_for(node, 0.8)
+        wait_for_subs(node, [node.odom_pub, node.mono_scan_pub, node.wp_pub])
         odom0 = Odometry()
         odom0.header.frame_id = 'odom'
         odom0.pose.pose.position.x = 0.0
@@ -490,7 +504,7 @@ def run_suite() -> int:
         hit_scan.ranges[12] = 0.50  # Obstacle close in front (inside inflation ring)
         hit_scan.valid = [True] * 24
 
-        for _ in range(8):
+        for _ in range(10):
             odom0.header.stamp = node.get_clock().now().to_msg()
             hit_scan.header.stamp = odom0.header.stamp
             node.odom_pub.publish(odom0)
@@ -535,7 +549,7 @@ def run_suite() -> int:
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
     ]
     try:
-        spin_for(node, 1.0)
+        wait_for_subs(node, [node.odom_pub, node.det_pub, node.mono_scan_pub, node.vis_odom_pub])
         odom_fp = Odometry()
         odom_fp.header.frame_id = 'odom'
         odom_fp.pose.pose.position.z = 2.0
@@ -563,6 +577,10 @@ def run_suite() -> int:
               f'dist={node.enriched.objects[0].estimated_distance:.1f}m' if node.enriched else 'none')
 
         # 10b: Single-frame scan noise must NOT mark occupancy_grid >= 95
+        node.occ_raw = None
+        odom_fp.header.stamp = node.get_clock().now().to_msg()
+        node.odom_pub.publish(odom_fp)
+        spin_for(node, 0.1)
         one_shot = MonoScan()
         one_shot.header.stamp = node.get_clock().now().to_msg()
         one_shot.header.frame_id = 'base_link'
@@ -573,7 +591,10 @@ def run_suite() -> int:
         one_shot.ranges[12] = 1.5
         one_shot.valid = [True] * 24
         node.mono_scan_pub.publish(one_shot)
-        spin_for(node, 0.4)
+        for _ in range(10):
+            spin_for(node, 0.05)
+            if node.occ_raw is not None:
+                break
         single_shot_ignored = (node.occ_raw is not None and max(node.occ_raw.data) < 95)
         check('Test 10b: Single-Frame Glitch Rejected by Log-Odds Threshold', single_shot_ignored,
               f'max_cost={max(node.occ_raw.data) if node.occ_raw else None}')
@@ -593,6 +614,167 @@ def run_suite() -> int:
         check('Test 10c: Hardware VIO & OBSTACLE_DISTANCE Relay', relay_ok)
     finally:
         stop_procs(fp_procs)
+
+    # Phase H: V8 Close-Wall Clipping, Anti-Tunneling, 20Hz Safety Bubble & ArduPilot NaN Rays (Test 11)
+    node.reset_observations()
+    v8_procs = [
+        subprocess.Popen(['ros2', 'run', 'tracking_pkg', 'tracker_node'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+        subprocess.Popen(['ros2', 'run', 'navigation_pkg', 'distance_fusion_node'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+        subprocess.Popen(['ros2', 'run', 'planning_pkg', 'path_planner'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+        subprocess.Popen([
+            'ros2', 'run', 'autopilot_bridge_pkg', 'ardupilot_mavros_bridge',
+            '--ros-args', '-p', 'gps_denied:=true', '-p', 'relay_obstacle_scan:=true',
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+    ]
+    try:
+        spin_for(node, 1.0)
+        # 11a: Lower-FOV-clipped close wall (y=60..476, height=416) must NOT report ~5.8m FOV bound
+        odom_v8 = Odometry()
+        odom_v8.header.frame_id = 'odom'
+        odom_v8.pose.pose.position.z = 2.5
+        odom_v8.pose.pose.orientation.w = 1.0
+        det_close = Detections()
+        w_close = Detection()
+        w_close.label = 'wall'
+        w_close.confidence = 0.90
+        w_close.x, w_close.y, w_close.width, w_close.height = 220, 60, 120, 416
+        w_close.center_x, w_close.center_y = 280.0, 268.0
+        for _ in range(5):
+            odom_v8.header.stamp = node.get_clock().now().to_msg()
+            w_close.stamp = odom_v8.header.stamp
+            det_close.detections = [w_close]
+            node.odom_pub.publish(odom_v8)
+            node.det_pub.publish(det_close)
+            spin_for(node, 0.1)
+        close_wall_ok = (node.enriched is not None and
+                         any(o.label == 'wall' and 0.35 <= o.estimated_distance <= 2.5
+                             for o in node.enriched.objects))
+        check('Test 11a: Lower-FOV Clipped Wall Reports <= 2.5m', close_wall_ok,
+              f'dist={node.enriched.objects[0].estimated_distance:.2f}m' if node.enriched else 'none')
+
+        # 11b: Inflated start next to raw cost=100 wall core must NEVER tunnel across wall
+        grid = OccupancyGrid()
+        grid.header.frame_id = 'odom'
+        grid.info.resolution = 0.25
+        grid.info.width = 60
+        grid.info.height = 60
+        grid.info.origin.position.x = -7.5
+        grid.info.origin.position.y = -7.5
+        grid.info.origin.orientation.w = 1.0
+        data = [0] * (60 * 60)
+        # Short wall segment x=[1.25..1.50] (gx=35), y=[-0.75..0.75] (gy=27..32) + soft inflation (97) around it
+        for gy in range(25, 35):
+            for gx in range(33, 38):
+                if 27 <= gy <= 32 and gx == 35:
+                    data[gy * 60 + gx] = 100
+                elif 26 <= gy <= 33 and 34 <= gx <= 36:
+                    data[gy * 60 + gx] = 97
+        grid.data = data
+
+        odom_buf = Odometry()
+        odom_buf.header.frame_id = 'odom'
+        odom_buf.pose.pose.position.x = 1.10  # inside gx=34 soft lethal buffer (cost=97) next to core wall (gx=35)
+        odom_buf.pose.pose.position.y = 0.0
+        odom_buf.pose.pose.position.z = 2.0
+        odom_buf.pose.pose.orientation.w = 1.0
+        goal_w = Point(x=4.5, y=0.0, z=2.0)
+        node.planned_path = None
+        for _ in range(8):
+            now_msg = node.get_clock().now().to_msg()
+            odom_buf.header.stamp = now_msg
+            grid.header.stamp = now_msg
+            node.odom_pub.publish(odom_buf)
+            node.occ_pub.publish(grid)
+            node.wp_pub.publish(goal_w)
+            spin_for(node, 0.1)
+
+        tunnel_free = False
+        if node.planned_path is not None and len(node.planned_path.poses) >= 2:
+            tunnel_free = True
+            for ps in node.planned_path.poses:
+                gx = int(math.floor((ps.pose.position.x + 7.5) / 0.25))
+                gy = int(math.floor((ps.pose.position.y + 7.5) / 0.25))
+                if 0 <= gx < 60 and 0 <= gy < 60 and data[gy * 60 + gx] >= 100:
+                    tunnel_free = False
+                    break
+        check('Test 11b: PathPlanner Never Tunnels Through Raw Wall Core (cost=100)', tunnel_free,
+              f'poses={len(node.planned_path.poses) if node.planned_path else 0}')
+
+        # 11d: ArduPilot invalid-ray NaN emission on /mavros/obstacle/send
+        nan_scan = MonoScan()
+        nan_scan.header.frame_id = 'base_link'
+        nan_scan.angle_min = -0.5235
+        nan_scan.angle_increment = 1.047 / 24.0
+        nan_scan.range_max = 8.0
+        nan_scan.ranges = [8.0] * 24
+        nan_scan.ranges[12] = 1.5
+        nan_scan.valid = [False] * 24
+        nan_scan.valid[12] = True
+        node.mav_obs = None
+        for _ in range(5):
+            nan_scan.header.stamp = node.get_clock().now().to_msg()
+            node.mono_scan_pub.publish(nan_scan)
+            spin_for(node, 0.08)
+        nan_ok = (node.mav_obs is not None and len(node.mav_obs.ranges) == 24 and
+                  math.isnan(node.mav_obs.ranges[0]) and abs(node.mav_obs.ranges[12] - 1.5) < 0.05)
+        check('Test 11d: ArduPilot Invalid Rays Emit NaN Instead of Fake 8m Clear', nan_ok)
+    finally:
+        stop_procs(v8_procs)
+
+    # 11c: MissionController 20 Hz Safety Bubble halts/repels inward velocity before wall impact
+    node.reset_observations()
+    mc_proc = [subprocess.Popen(['ros2', 'run', 'isdc_autonomy', 'mission_controller'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
+    try:
+        spin_for(node, 0.8)
+        grid_sb = OccupancyGrid()
+        grid_sb.header.frame_id = 'odom'
+        grid_sb.info.resolution = 0.25
+        grid_sb.info.width = 40
+        grid_sb.info.height = 40
+        grid_sb.info.origin.position.x = -5.0
+        grid_sb.info.origin.position.y = -5.0
+        grid_sb.info.origin.orientation.w = 1.0
+        sb_data = [0] * (40 * 40)
+        for gy in range(16, 25):
+            for gx in range(23, 27):  # x=[0.75..1.50] right ahead of drone at (0.35, 0.0)
+                sb_data[gy * 40 + gx] = 100
+        grid_sb.data = sb_data
+
+        # First reach takeoff z=2.0m at x=0.0, then step to x=0.35m directly facing wall/scan
+        odom_sb = Odometry()
+        odom_sb.header.frame_id = 'odom'
+        odom_sb.pose.pose.position.z = 2.0
+        odom_sb.pose.pose.orientation.w = 1.0
+        for _ in range(6):
+            odom_sb.header.stamp = node.get_clock().now().to_msg()
+            node.odom_pub.publish(odom_sb)
+            spin_for(node, 0.08)
+
+        close_scan = MonoScan()
+        close_scan.header.frame_id = 'base_link'
+        close_scan.angle_min = -0.5235
+        close_scan.angle_increment = 1.047 / 24.0
+        close_scan.range_max = 8.0
+        close_scan.ranges = [8.0] * 24
+        close_scan.ranges[11] = 0.62
+        close_scan.ranges[12] = 0.60
+        close_scan.valid = [True] * 24
+        odom_sb.pose.pose.position.x = 0.35
+        node.last_cmd = None
+        for _ in range(8):
+            now_msg = node.get_clock().now().to_msg()
+            odom_sb.header.stamp = now_msg
+            grid_sb.header.stamp = now_msg
+            close_scan.header.stamp = now_msg
+            node.odom_pub.publish(odom_sb)
+            node.occ_pub.publish(grid_sb)
+            node.mono_scan_pub.publish(close_scan)
+            spin_for(node, 0.08)
+        bubble_ok = (node.last_cmd is not None and node.last_cmd.twist.linear.x <= 0.05)
+        check('Test 11c: 20 Hz Safety Bubble Brakes/Repels Before Wall Impact', bubble_ok,
+              f'cmd_vx={node.last_cmd.twist.linear.x:.2f}' if node.last_cmd else 'none')
+    finally:
+        stop_procs(mc_proc)
 
     node.destroy_node()
     rclpy.shutdown()

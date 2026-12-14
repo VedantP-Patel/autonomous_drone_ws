@@ -28,7 +28,7 @@ def generate_launch_description():
             package='tf2_ros',
             executable='static_transform_publisher',
             arguments=[
-                '--x', '0.25', '--y', '0', '--z', '0',
+                '--x', '0.20', '--y', '0', '--z', '0.04',
                 '--roll', '0', '--pitch', '0', '--yaw', '0',
                 '--frame-id', 'base_link', '--child-frame-id', 'front_camera_link',
             ],
@@ -59,7 +59,7 @@ def generate_launch_description():
             package='isdc_autonomy',
             executable='mission_controller',
             output='screen',
-            parameters=[{'use_sim_time': use_sim_time}],
+            parameters=[{'use_sim_time': use_sim_time, 'pose_topic': '/local_pose'}],
         ),
         Node(
             package='vision_pkg',
@@ -124,7 +124,7 @@ def generate_launch_description():
             package='tracking_pkg',
             executable='collision_predictor',
             output='screen',
-            parameters=[{'use_sim_time': use_sim_time}],
+            parameters=[{'use_sim_time': use_sim_time, 'pose_topic': '/local_pose'}],
         ),
         Node(
             package='navigation_pkg',
@@ -148,7 +148,7 @@ def generate_launch_description():
             package='planning_pkg',
             executable='behavior_manager',
             output='screen',
-            parameters=[{'use_sim_time': use_sim_time}],
+            parameters=[{'use_sim_time': use_sim_time, 'pose_topic': '/local_pose'}],
         ),
         Node(
             package='planning_pkg',
@@ -160,18 +160,18 @@ def generate_launch_description():
             package='planning_pkg',
             executable='path_planner',
             output='screen',
-            parameters=[{'use_sim_time': use_sim_time}],
+            parameters=[{'use_sim_time': use_sim_time, 'pose_topic': '/local_pose'}],
         ),
         Node(
             package='world_model_pkg',
             executable='world_model_node',
             output='screen',
-            parameters=[{'use_sim_time': use_sim_time}],
+            parameters=[{'use_sim_time': use_sim_time, 'pose_topic': '/local_pose'}],
         ),
         Node(
             package='world_model_pkg',
             executable='occupancy_manager',
             output='screen',
-            parameters=[{'use_sim_time': use_sim_time}],
+            parameters=[{'use_sim_time': use_sim_time, 'pose_topic': '/local_pose'}],
         ),
     ])
