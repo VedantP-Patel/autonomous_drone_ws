@@ -14,3 +14,4 @@ detector_node:
     hfov_rad: 1.047
     num_scan_rays: 24
     max_scan_range: 8.0
+    cv_num_threads: 2

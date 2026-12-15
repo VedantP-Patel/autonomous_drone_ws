@@ -6,6 +6,7 @@
 #include <unordered_map>
 
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp_components/register_node_macro.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "std_msgs/msg/bool.hpp"
 #include "drone_interfaces/msg/flow_status.hpp"
@@ -19,9 +20,12 @@ struct TrackHistory {
   rclcpp::Time last_stamp;
 };
 
+namespace tracking_pkg {
+
 class CollisionPredictor : public rclcpp::Node {
 public:
-  CollisionPredictor() : Node("collision_predictor") {
+  explicit CollisionPredictor(const rclcpp::NodeOptions & options = rclcpp::NodeOptions())
+  : Node("collision_predictor", options) {
     this->declare_parameter("growth_rate_threshold", 0.35);
     this->declare_parameter("min_area", 2500.0);
     this->declare_parameter("speed_threshold", 60.0);
@@ -180,9 +184,6 @@ private:
   bool pixel_risk_ = false;
 };
 
-int main(int argc, char * argv[]) {
-  rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<CollisionPredictor>());
-  rclcpp::shutdown();
-  return 0;
-}
+}  // namespace tracking_pkg
+
+RCLCPP_COMPONENTS_REGISTER_NODE(tracking_pkg::CollisionPredictor)

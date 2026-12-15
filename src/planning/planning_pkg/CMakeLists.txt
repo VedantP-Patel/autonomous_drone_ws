@@ -51,6 +51,7 @@ pluginlib_export_plugin_description_file(planning_pkg plugins.xml)
 
 add_library(${PROJECT_NAME}_components SHARED
   src/nodes/path_planner_node.cpp
+  src/behavior_manager.cpp
 )
 target_include_directories(${PROJECT_NAME}_components PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -60,28 +61,25 @@ target_link_libraries(${PROJECT_NAME}_components PUBLIC
   ${PROJECT_NAME}_core
   diagnostic_updater::diagnostic_updater
   drone_common::drone_common
+  ${drone_interfaces_TARGETS}
   ${geometry_msgs_TARGETS}
   ${nav_msgs_TARGETS}
+  ${sensor_msgs_TARGETS}
+  ${std_msgs_TARGETS}
   pluginlib::pluginlib
   rclcpp::rclcpp
   rclcpp_components::component
   rclcpp_lifecycle::rclcpp_lifecycle
+  tf2_geometry_msgs::tf2_geometry_msgs
 )
 
 rclcpp_components_register_node(${PROJECT_NAME}_components
   PLUGIN "planning_pkg::PathPlannerNode"
   EXECUTABLE path_planner
 )
-
-add_executable(behavior_manager src/behavior_manager.cpp)
-target_link_libraries(behavior_manager PUBLIC
-  rclcpp::rclcpp
-  drone_common::drone_common
-  ${std_msgs_TARGETS}
-  ${nav_msgs_TARGETS}
-  ${sensor_msgs_TARGETS}
-  ${drone_interfaces_TARGETS}
-  tf2_geometry_msgs::tf2_geometry_msgs
+rclcpp_components_register_node(${PROJECT_NAME}_components
+  PLUGIN "planning_pkg::BehaviorManager"
+  EXECUTABLE behavior_manager
 )
 
 add_executable(avoidance_planner src/avoidance_planner.cpp)
@@ -106,7 +104,6 @@ install(TARGETS
 )
 
 install(TARGETS
-  behavior_manager
   avoidance_planner
   DESTINATION lib/${PROJECT_NAME}
 )

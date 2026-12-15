@@ -9,6 +9,7 @@
 #include <Eigen/Geometry>
 
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp_components/register_node_macro.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "tf2/utils.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
@@ -32,9 +33,12 @@ struct WorldObjectState {
   rclcpp::Time last_updated;
 };
 
+namespace world_model_pkg {
+
 class WorldModelNode : public rclcpp::Node {
 public:
-  WorldModelNode() : Node("world_model_node") {
+  explicit WorldModelNode(const rclcpp::NodeOptions & options = rclcpp::NodeOptions())
+  : Node("world_model_node", options) {
     this->declare_parameter("memory_timeout", 1.2);
     this->declare_parameter("static_memory_timeout", 8.0);
     this->declare_parameter("static_dedup_radius", 0.75);
@@ -193,9 +197,6 @@ private:
   bool has_odom_ = false;
 };
 
-int main(int argc, char * argv[]) {
-  rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<WorldModelNode>());
-  rclcpp::shutdown();
-  return 0;
-}
+}  // namespace world_model_pkg
+
+RCLCPP_COMPONENTS_REGISTER_NODE(world_model_pkg::WorldModelNode)

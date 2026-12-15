@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "cv_bridge/cv_bridge.hpp"
+#include "opencv2/core/utility.hpp"
 #include "rclcpp_components/register_node_macro.hpp"
 #include "tf2/LinearMath/Matrix3x3.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
@@ -40,6 +41,7 @@ DetectorNode::DetectorNode(const rclcpp::NodeOptions & options)
   declare_parameter("num_scan_rays", 24);
   declare_parameter("max_scan_range", 8.0);
   declare_parameter("reliable_image_qos", true);
+  declare_parameter("cv_num_threads", 2);
 
   param_cb_handle_ = add_on_set_parameters_callback(
     std::bind(&DetectorNode::onParameterChange, this, std::placeholders::_1));
@@ -101,6 +103,7 @@ rcl_interfaces::msg::SetParametersResult DetectorNode::onParameterChange(
 
 CallbackReturn DetectorNode::on_configure(const rclcpp_lifecycle::State &)
 {
+  cv::setNumThreads(std::clamp(static_cast<int>(get_parameter("cv_num_threads").as_int()), 1, 8));
   plugin_loader_ = std::make_unique<pluginlib::ClassLoader<IDetector>>(
     "vision_pkg", "vision_pkg::IDetector");
   const std::string plugin_name = resolvePluginName();

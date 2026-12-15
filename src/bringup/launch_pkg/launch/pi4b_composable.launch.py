@@ -4,7 +4,7 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import ComposableNodeContainer, Node
+from launch_ros.actions import ComposableNodeContainer
 from launch_ros.descriptions import ComposableNode
 
 
@@ -79,6 +79,48 @@ def generate_launch_description():
             executable='component_container_mt',
             composable_node_descriptions=[
                 ComposableNode(
+                    package='navigation_pkg',
+                    plugin='navigation_pkg::StateEstimator',
+                    name='state_estimator',
+                    parameters=[{'use_sim_time': use_sim_time}],
+                    extra_arguments=[{'use_intra_process_comms': True}],
+                ),
+                ComposableNode(
+                    package='navigation_pkg',
+                    plugin='navigation_pkg::DistanceFusionNode',
+                    name='distance_fusion_node',
+                    parameters=[{'use_sim_time': use_sim_time}],
+                    extra_arguments=[{'use_intra_process_comms': True}],
+                ),
+                ComposableNode(
+                    package='tracking_pkg',
+                    plugin='tracking_pkg::CollisionPredictor',
+                    name='collision_predictor',
+                    parameters=[{'use_sim_time': use_sim_time, 'pose_topic': '/local_pose'}],
+                    extra_arguments=[{'use_intra_process_comms': True}],
+                ),
+                ComposableNode(
+                    package='world_model_pkg',
+                    plugin='world_model_pkg::WorldModelNode',
+                    name='world_model_node',
+                    parameters=[{'use_sim_time': use_sim_time, 'pose_topic': '/local_pose'}],
+                    extra_arguments=[{'use_intra_process_comms': True}],
+                ),
+                ComposableNode(
+                    package='navigation_pkg',
+                    plugin='navigation_pkg::LocalMapBuilder',
+                    name='local_map_builder',
+                    parameters=[{'use_sim_time': use_sim_time}],
+                    extra_arguments=[{'use_intra_process_comms': True}],
+                ),
+                ComposableNode(
+                    package='planning_pkg',
+                    plugin='planning_pkg::BehaviorManager',
+                    name='behavior_manager',
+                    parameters=[{'use_sim_time': use_sim_time, 'pose_topic': '/local_pose'}],
+                    extra_arguments=[{'use_intra_process_comms': True}],
+                ),
+                ComposableNode(
                     package='world_model_pkg',
                     plugin='world_model_pkg::OccupancyManager',
                     name='occupancy_manager',
@@ -102,11 +144,4 @@ def generate_launch_description():
             ],
             output='screen',
         ),
-
-        Node(package='navigation_pkg', executable='state_estimator', output='screen'),
-        Node(package='navigation_pkg', executable='distance_fusion_node', output='screen'),
-        Node(package='world_model_pkg', executable='world_model_node', output='screen'),
-        Node(package='navigation_pkg', executable='local_map_builder', output='screen'),
-        Node(package='tracking_pkg', executable='collision_predictor', output='screen'),
-        Node(package='planning_pkg', executable='behavior_manager', output='screen'),
     ])

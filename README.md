@@ -44,10 +44,10 @@ autonomous_drone_ws/
 | **`drone_interfaces`** | Custom `.msg` IDL (`Detection`, `TrackedObject`, `FlowStatus`, `MonoScan`, `WorldObject`, `MissionState`). | — | [README](file:///home/vedan/autonomous_drone_ws/src/interfaces/drone_interfaces/README.md) |
 | **`drone_common`** | Single-source `grid_utils.hpp`, `monocular_ipm.hpp`, `lifecycle_helpers.hpp` (`auto_start`, `FrequencyDiagnostic`). | GTest: `test_drone_common` | — |
 | **`vision_pkg`** | `pluginlib` `IDetector` (`GazeboColorDetector`, `FloorSeamDetector`, `YoloOnnxDetector`), `MonoScanBuilder`, composable `DetectorNode` (`LifecycleNode`), `FrontFlowNode`, `DownwardVisionNode`, `obstacle_manager`, `camera_node`. | `detector_node`, `front_flow_node`, `downward_vision_node`, `obstacle_manager`, `camera_node` (+ 3 components) | [README](file:///home/vedan/autonomous_drone_ws/src/perception/vision_pkg/README.md) |
-| **`tracking_pkg`** | Pure-C++ `TrackManager` (`cv::KalmanFilter` + Hungarian matching), composable `TrackerNode`, `collision_predictor`. | `tracker_node` (component), `collision_predictor`, GTest: `test_tracker` | [README](file:///home/vedan/autonomous_drone_ws/src/perception/tracking_pkg/README.md) |
-| **`navigation_pkg`** | `distance_fusion_node` (uses `drone_common` IPM), `state_estimator` (3D `/local_pose`), `local_map_builder`, `path_executor`. | `distance_fusion_node`, `state_estimator`, `local_map_builder`, `path_executor` | [README](file:///home/vedan/autonomous_drone_ws/src/navigation/navigation_pkg/README.md) |
-| **`world_model_pkg`** | Pure-C++ `LogOddsGrid` raycaster + `cv::distanceTransform` ESDF + 3-tier RViz markers, composable `OccupancyManager`, `world_model_node`. | `occupancy_manager` (component), `world_model_node`, GTest: `test_log_odds_grid` | [README](file:///home/vedan/autonomous_drone_ws/src/navigation/world_model_pkg/README.md) |
-| **`planning_pkg`** | `pluginlib` `IGlobalPlanner` (`EsdfAStarPlanner`), `PathSmoother` (LoS + cubic B-spline), composable `PathPlannerNode`, `behavior_manager`, `avoidance_planner`. | `path_planner` (component), `behavior_manager`, `avoidance_planner`, GTest: `test_planner` | [README](file:///home/vedan/autonomous_drone_ws/src/planning/planning_pkg/README.md) |
+| **`tracking_pkg`** | Pure-C++ `TrackManager` (`cv::KalmanFilter` + Hungarian matching), composable `TrackerNode` & `CollisionPredictor`. | `tracker_node`, `collision_predictor` (components), GTest: `test_tracker` | [README](file:///home/vedan/autonomous_drone_ws/src/perception/tracking_pkg/README.md) |
+| **`navigation_pkg`** | Composable `DistanceFusionNode` (`drone_common` IPM), `StateEstimator` (3D `/local_pose`), `LocalMapBuilder`, `path_executor`. | `distance_fusion_node`, `state_estimator`, `local_map_builder` (components), `path_executor` | [README](file:///home/vedan/autonomous_drone_ws/src/navigation/navigation_pkg/README.md) |
+| **`world_model_pkg`** | Pure-C++ `LogOddsGrid` raycaster + `cv::distanceTransform` ESDF + 3-tier RViz markers, composable `OccupancyManager` & `WorldModelNode`. | `occupancy_manager`, `world_model_node` (components), GTest: `test_log_odds_grid` | [README](file:///home/vedan/autonomous_drone_ws/src/navigation/world_model_pkg/README.md) |
+| **`planning_pkg`** | `pluginlib` `IGlobalPlanner` (`EsdfAStarPlanner`), `PathSmoother` (LoS + cubic B-spline), composable `PathPlannerNode` & `BehaviorManager`, `avoidance_planner`. | `path_planner`, `behavior_manager` (components), `avoidance_planner`, GTest: `test_planner` | [README](file:///home/vedan/autonomous_drone_ws/src/planning/planning_pkg/README.md) |
 | **`isdc_autonomy`** (`mission_pkg`) | Pure-C++ `SafetyBubble`, `PursuitController`, `FailsafeMonitor`, composable `MissionControllerNode` (`LifecycleNode`, parameter validation, `/diagnostics`), `mock_drone`, `twist_relay`, `moving_obstacle`, `mars_arena.sdf` + `Part2.STL`. | `mission_controller` (component), `mock_drone`, `twist_relay`, `moving_obstacle`, GTest: `test_mission_core` | [README](file:///home/vedan/autonomous_drone_ws/src/control/mission_pkg/README.md) |
 | **`autopilot_bridge_pkg`** | Dual Pixhawk 6C Mini HALs (`px4_offboard_bridge`, `ardupilot_mavros_bridge`) with `/diagnostics` link & command-staleness telemetry. | `px4_offboard_bridge`, `ardupilot_mavros_bridge` | [README](file:///home/vedan/autonomous_drone_ws/src/hardware/autopilot_bridge_pkg/README.md) |
 | **`launch_pkg`** | Top-level Gazebo, Pi 4B Composable (`pi4b_composable.launch.py`), PX4, ArduPilot, and mock simulation launches + `drone_map.rviz`. | — | [README](file:///home/vedan/autonomous_drone_ws/src/bringup/launch_pkg/README.md) |
@@ -90,4 +90,34 @@ ros2 launch launch_pkg ardupilot_autonomy.launch.py model_path:=/path/to/yolo11n
 python3 ~/autonomous_drone_ws/run_full_sim_test.py
 ros2 topic echo /diagnostics
 ros2 component types
+```
+
+## Power, CPU & Thermal Tuning (Laptop & Raspberry Pi 4B)
+
+### Laptop Simulation (`gazebo.launch.py`)
+Running Gazebo Harmonic (`gz-sim-gui-client`) + `rviz2` under WSLg software rendering draws significant laptop power because of 3D shadow passes, high physics rate, and OpenCV thread oversubscription across ROS nodes. The workspace applies the following simulation tuning without altering flight/control math:
+- `mars_arena.sdf`: `250 Hz` physics (`max_step_size=0.004`), `<shadows>false</shadows>`, `50 Hz` IMU, and `20 Hz` cameras (matching onboard rate).
+- `drone_map.rviz`: `Frame Rate: 10` Hz.
+- OpenCV / ROS nodes: `cv::setNumThreads(1)` on flow/downward/occupancy nodes (`2` on `detector_node`), PyrLK throttled to `flow_fps=20.0`, downward ArUco scan throttled to `aruco_fps=6.0`, and `OccupancyManager` ROS-clock timer at `5 Hz`.
+
+To run **headless** on laptop (cuts GUI/OpenGL wattage drastically):
+```bash
+ros2 launch launch_pkg gazebo.launch.py use_rviz:=false \
+  gz_args:="-r -s $(ros2 pkg prefix --share isdc_autonomy)/worlds/mars_arena.sdf"
+```
+Optional WSL2 host memory/CPU cap in `C:\Users\<user>\.wslconfig`:
+```ini
+[wsl2]
+processors=6
+memory=6GB
+```
+
+### Raspberry Pi 4B Flight Hardware
+On real hardware, `pi4b_composable.launch.py` packs **all 13 autonomy nodes into just 2 OS processes** (`vision_perception_container` + `autonomy_core_container`) with `use_intra_process_comms: True`, eliminating Gazebo/RViz overhead and cutting IPC serialization:
+- **Power supply:** Dedicated `5V 3A–5A` UBEC wired to the Pi 4B GPIO 5V/GND (or USB-C) — do **not** power from a Pixhawk telemetry port.
+- **Cooling:** Aluminum heatsink + active `5V` cooling fan (prevents `85 °C` thermal throttling under sustained flight).
+- **Live thermal check on Pi 4B:**
+```bash
+vcgencmd measure_temp
+vcgencmd get_throttled   # 0x0 = healthy, no under-voltage or thermal throttle
 ```

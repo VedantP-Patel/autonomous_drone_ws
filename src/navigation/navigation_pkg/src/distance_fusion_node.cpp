@@ -5,6 +5,7 @@
 #include <unordered_map>
 
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp_components/register_node_macro.hpp"
 #include "drone_common/monocular_ipm.hpp"
 #include "image_geometry/pinhole_camera_model.hpp"
 #include "nav_msgs/msg/odometry.hpp"
@@ -19,9 +20,12 @@ struct HeightHistory {
   rclcpp::Time stamp;
 };
 
+namespace navigation_pkg {
+
 class DistanceFusionNode : public rclcpp::Node {
 public:
-  DistanceFusionNode() : Node("distance_fusion_node") {
+  explicit DistanceFusionNode(const rclcpp::NodeOptions & options = rclcpp::NodeOptions())
+  : Node("distance_fusion_node", options) {
     this->declare_parameter("distance_k", 500.0);
     this->declare_parameter("pillar_k", 1040.0);
     this->declare_parameter("wall_k", 700.0);
@@ -172,9 +176,6 @@ private:
   bool has_imu_ = false;
 };
 
-int main(int argc, char * argv[]) {
-  rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<DistanceFusionNode>());
-  rclcpp::shutdown();
-  return 0;
-}
+}  // namespace navigation_pkg
+
+RCLCPP_COMPONENTS_REGISTER_NODE(navigation_pkg::DistanceFusionNode)

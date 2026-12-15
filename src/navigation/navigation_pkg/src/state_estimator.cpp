@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp_components/register_node_macro.hpp"
 #include "angles/angles.h"
 #include "nav_msgs/msg/odometry.hpp"
 #include "sensor_msgs/msg/imu.hpp"
@@ -13,9 +14,12 @@
 
 using namespace std::chrono_literals;
 
+namespace navigation_pkg {
+
 class StateEstimator : public rclcpp::Node {
 public:
-  StateEstimator() : Node("state_estimator") {
+  explicit StateEstimator(const rclcpp::NodeOptions & options = rclcpp::NodeOptions())
+  : Node("state_estimator", options) {
     this->declare_parameter("vo_vel_alpha", 0.3);
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
@@ -104,9 +108,6 @@ private:
   bool has_imu_ = false;
 };
 
-int main(int argc, char * argv[]) {
-  rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<StateEstimator>());
-  rclcpp::shutdown();
-  return 0;
-}
+}  // namespace navigation_pkg
+
+RCLCPP_COMPONENTS_REGISTER_NODE(navigation_pkg::StateEstimator)

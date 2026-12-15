@@ -7,6 +7,7 @@
 #include <string>
 
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp_components/register_node_macro.hpp"
 #include "drone_common/grid_utils.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
 #include "nav_msgs/msg/odometry.hpp"
@@ -31,10 +32,12 @@ enum class Behavior {
   LAND
 };
 
+namespace planning_pkg {
+
 class BehaviorManager : public rclcpp::Node {
 public:
-  BehaviorManager()
-  : Node("behavior_manager"),
+  explicit BehaviorManager(const rclcpp::NodeOptions & options = rclcpp::NodeOptions())
+  : Node("behavior_manager", options),
     last_objects_time_(0, 0, RCL_ROS_TIME),
     last_flow_time_(0, 0, RCL_ROS_TIME),
     last_behavior_change_(0, 0, RCL_ROS_TIME),
@@ -255,9 +258,6 @@ private:
   bool has_odom_ = false;
 };
 
-int main(int argc, char * argv[]) {
-  rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<BehaviorManager>());
-  rclcpp::shutdown();
-  return 0;
-}
+}  // namespace planning_pkg
+
+RCLCPP_COMPONENTS_REGISTER_NODE(planning_pkg::BehaviorManager)

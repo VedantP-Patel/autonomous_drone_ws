@@ -9,6 +9,7 @@
 #include "angles/angles.h"
 #include "cv_bridge/cv_bridge.hpp"
 #include "image_geometry/pinhole_camera_model.hpp"
+#include "opencv2/core/utility.hpp"
 #include "opencv2/imgproc.hpp"
 #include "opencv2/video/tracking.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -48,6 +49,10 @@ public:
     this->declare_parameter("max_corners", 110);
     this->declare_parameter("num_scan_rays", 24);
     this->declare_parameter("max_scan_range", 8.0);
+    this->declare_parameter("flow_fps", 20.0);
+    this->declare_parameter("cv_num_threads", 1);
+
+    cv::setNumThreads(std::clamp(static_cast<int>(this->get_parameter("cv_num_threads").as_int()), 1, 8));
 
     auto sensor_qos = rclcpp::SensorDataQoS();
     const std::string topic = this->get_parameter("image_topic").as_string();
@@ -161,7 +166,14 @@ private:
     }
 
     const double dt = (stamp - last_stamp_).seconds();
-    if (dt < 0.015) {
+    const double max_fps = this->get_parameter("flow_fps").as_double();
+    const double min_dt = (max_fps > 0.0) ? (1.0 / max_fps) : 0.015;
+    if (dt >= 0.0 && dt < min_dt * 0.92) {
+      return;
+    }
+    if (dt < 0.0) {
+      last_stamp_ = stamp;
+      prev_gray_ = gray.clone();
       return;
     }
 

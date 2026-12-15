@@ -4,14 +4,18 @@
 #include <memory>
 
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp_components/register_node_macro.hpp"
 #include "drone_common/grid_utils.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "drone_interfaces/msg/world_objects.hpp"
 
+namespace navigation_pkg {
+
 class LocalMapBuilder : public rclcpp::Node {
 public:
-  LocalMapBuilder() : Node("local_map_builder") {
+  explicit LocalMapBuilder(const rclcpp::NodeOptions & options = rclcpp::NodeOptions())
+  : Node("local_map_builder", options) {
     this->declare_parameter("map_size", 40);
     this->declare_parameter("resolution", 0.5);
 
@@ -82,9 +86,6 @@ private:
   bool has_pose_ = false;
 };
 
-int main(int argc, char * argv[]) {
-  rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<LocalMapBuilder>());
-  rclcpp::shutdown();
-  return 0;
-}
+}  // namespace navigation_pkg
+
+RCLCPP_COMPONENTS_REGISTER_NODE(navigation_pkg::LocalMapBuilder)

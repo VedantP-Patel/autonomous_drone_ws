@@ -8,6 +8,7 @@
 
 #include "cv_bridge/cv_bridge.hpp"
 #include "image_geometry/pinhole_camera_model.hpp"
+#include "opencv2/core/utility.hpp"
 #include "opencv2/imgproc.hpp"
 #include "opencv2/objdetect/aruco_detector.hpp"
 #include "opencv2/video/tracking.hpp"
@@ -46,6 +47,11 @@ public:
     this->declare_parameter("marker_id", 0);
     this->declare_parameter("marker_size_m", 0.90);
     this->declare_parameter("min_scale_alt_m", 0.50);
+    this->declare_parameter("flow_fps", 20.0);
+    this->declare_parameter("aruco_fps", 6.0);
+    this->declare_parameter("cv_num_threads", 1);
+
+    cv::setNumThreads(std::clamp(static_cast<int>(this->get_parameter("cv_num_threads").as_int()), 1, 8));
 
     auto sensor_qos = rclcpp::SensorDataQoS();
     const std::string topic = this->get_parameter("image_topic").as_string();
@@ -173,23 +179,42 @@ private:
     const rclcpp::Time stamp = (msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0)
       ? this->now()
       : rclcpp::Time(msg->header.stamp);
+    if (prev_gray_.empty()) {
+      prev_gray_ = gray.clone();
+      last_stamp_ = stamp;
+      // Run first ArUco check immediately before gating
+    } else {
+      const double dt_raw = (stamp - last_stamp_).seconds();
+      const double max_fps = this->get_parameter("flow_fps").as_double();
+      const double min_dt = (max_fps > 0.0) ? (1.0 / max_fps) : 0.02;
+      if (dt_raw >= 0.0 && dt_raw < min_dt * 0.92) {
+        return;
+      }
+      if (dt_raw < 0.0) {
+        prev_gray_ = gray.clone();
+        last_stamp_ = stamp;
+        return;
+      }
+    }
+
     const double hfov = this->get_parameter("hfov_rad").as_double();
     const bool has_cam = cam_model_.initialized() && cam_model_.fx() > 1.0;
     const double fx = has_cam ? cam_model_.fx() : (gray.cols / (2.0 * std::tan(hfov * 0.5)));
     const double fy = has_cam ? cam_model_.fy() : fx;
 
-    detect_landing_pad(gray, stamp, fx, fy);
-
-    if (prev_gray_.empty()) {
-      prev_gray_ = gray.clone();
-      last_stamp_ = stamp;
-      return;
+    const double aruco_fps = this->get_parameter("aruco_fps").as_double();
+    const double aruco_period = (aruco_fps > 0.0) ? (1.0 / aruco_fps) * 0.92 : 0.0;
+    if (last_aruco_scan_.nanoseconds() == 0 || (stamp - last_aruco_scan_).seconds() >= aruco_period ||
+        (stamp - last_aruco_scan_).seconds() < 0.0)
+    {
+      detect_landing_pad(gray, stamp, fx, fy);
+      last_aruco_scan_ = stamp;
     }
 
+    if (last_stamp_.nanoseconds() == 0 || stamp == last_stamp_) {
+      return;
+    }
     const double dt = (stamp - last_stamp_).seconds();
-    if (dt < 0.02) {
-      return;
-    }
 
     std::vector<cv::Point2f> prev_pts;
     cv::goodFeaturesToTrack(prev_gray_, prev_pts, 60, 0.01, 14.0);
@@ -294,6 +319,7 @@ private:
   cv::aruco::ArucoDetector aruco_detector_;
   cv::Mat prev_gray_;
   rclcpp::Time last_stamp_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time last_aruco_scan_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_aruco_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_range_time_{0, 0, RCL_ROS_TIME};
   double baro_z_ = 0.0;

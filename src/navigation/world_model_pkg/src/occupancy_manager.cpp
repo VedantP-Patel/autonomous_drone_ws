@@ -8,6 +8,7 @@
 #include <memory>
 
 #include "angles/angles.h"
+#include "opencv2/core/utility.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_components/register_node_macro.hpp"
 #include "rclcpp_lifecycle/lifecycle_node.hpp"
@@ -59,6 +60,9 @@ public:
     declare_parameter("log_odds_min", -2.0);
     declare_parameter("log_odds_max", 3.0);
     declare_parameter("pose_topic", "/odom");
+    declare_parameter("cv_num_threads", 1);
+
+    cv::setNumThreads(std::clamp(static_cast<int>(get_parameter("cv_num_threads").as_int()), 1, 8));
 
     diag_ = std::make_unique<drone_common::FrequencyDiagnostic>(
       this, "occupancy_grid", "grid_pub_hz", 2.0, 30.0);
@@ -102,7 +106,7 @@ protected:
   {
     grid_pub_->on_activate();
     marker_pub_->on_activate();
-    timer_ = create_wall_timer(150ms, std::bind(&OccupancyManager::publishGrid, this));
+    timer_ = create_timer(200ms, std::bind(&OccupancyManager::publishGrid, this));
     return CallbackReturn::SUCCESS;
   }
 

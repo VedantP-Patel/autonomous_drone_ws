@@ -29,6 +29,7 @@ target_link_libraries(${PROJECT_NAME}_core PUBLIC
 
 add_library(${PROJECT_NAME}_components SHARED
   src/tracker_node.cpp
+  src/collision_predictor.cpp
 )
 target_include_directories(${PROJECT_NAME}_components PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -39,6 +40,8 @@ target_link_libraries(${PROJECT_NAME}_components PUBLIC
   diagnostic_updater::diagnostic_updater
   drone_common::drone_common
   ${drone_interfaces_TARGETS}
+  ${nav_msgs_TARGETS}
+  ${std_msgs_TARGETS}
   rclcpp::rclcpp
   rclcpp_components::component
 )
@@ -47,13 +50,9 @@ rclcpp_components_register_node(${PROJECT_NAME}_components
   PLUGIN "tracking_pkg::TrackerNode"
   EXECUTABLE tracker_node
 )
-
-add_executable(collision_predictor src/collision_predictor.cpp)
-target_link_libraries(collision_predictor PUBLIC
-  rclcpp::rclcpp
-  ${nav_msgs_TARGETS}
-  ${std_msgs_TARGETS}
-  ${drone_interfaces_TARGETS}
+rclcpp_components_register_node(${PROJECT_NAME}_components
+  PLUGIN "tracking_pkg::CollisionPredictor"
+  EXECUTABLE collision_predictor
 )
 
 install(
@@ -67,11 +66,6 @@ install(TARGETS
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin
-)
-
-install(TARGETS
-  collision_predictor
-  DESTINATION lib/${PROJECT_NAME}
 )
 
 if(BUILD_TESTING)

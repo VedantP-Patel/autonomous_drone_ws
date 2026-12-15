@@ -65,5 +65,12 @@ flowchart LR
 ## 4. Runtime Quality & Supervision
 
 - **Lifecycle (`rclcpp_lifecycle`):** Core nodes expose `on_configure`, `on_activate`, `on_deactivate`, `on_cleanup`, `on_shutdown` with `auto_start:=true` default so `ros2 run` works standalone while `launch_pkg` can coordinate ordered startup.
-- **Composable Zero-Copy (`rclcpp_components`):** Vision nodes (`detector_node`, `front_flow_node`, `downward_vision_node`) and planners compile as component shared libraries for `ComposableNodeContainer` (`use_intra_process_comms: true`) on Raspberry Pi 4B.
+- **Composable Zero-Copy (`rclcpp_components`):** All 13 core runtime nodes (`DetectorNode`, `FrontFlowNode`, `DownwardVisionNode`, `TrackerNode`, `CollisionPredictor`, `StateEstimator`, `DistanceFusionNode`, `LocalMapBuilder`, `WorldModelNode`, `OccupancyManager`, `BehaviorManager`, `PathPlannerNode`, `MissionControllerNode`) compile as component shared libraries and launch inside 2 `component_container_mt` processes (`pi4b_composable.launch.py`) with `use_intra_process_comms: True` on Raspberry Pi 4B.
 - **Health Monitoring (`diagnostic_updater`):** Nodes publish live frequencies, staleness watchdogs, and FCU link status to `/diagnostics`.
+
+---
+
+## 5. Power & Thermal Design
+
+- **OpenCV Thread Contention Prevention:** Each node caps its local `cv::setNumThreads(...)` (`1` on `front_flow_node`, `downward_vision_node`, `occupancy_manager`; `2` on `detector_node`), preventing N nodes from spawning `20 x N` pthreads that fight for cache and boost CPU power.
+- **Algorithmic Rate Decoupling:** `front_flow_node` and `downward_vision_node` gate PyrLK to `20.0 Hz`, while `downward_vision_node` decouples ArUco marker detection to `6.0 Hz` and `occupancy_manager` updates the ESDF map on a `5 Hz` ROS-clock timer — preserving real-world control timing cleanly while keeping Raspberry Pi 4B CPU within safe thermal margin under active cooling.

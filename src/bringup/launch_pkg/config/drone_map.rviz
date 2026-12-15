@@ -43,6 +43,7 @@ Visualization Manager:
         Value: /safe_waypoint
   Global Options:
     Fixed Frame: odom
+    Frame Rate: 10
   Views:
     Current:
       Class: rviz_default_plugins/Orbit

@@ -36,6 +36,7 @@ target_link_libraries(${PROJECT_NAME}_core PUBLIC
 
 add_library(${PROJECT_NAME}_components SHARED
   src/occupancy_manager.cpp
+  src/world_model_node.cpp
 )
 target_include_directories(${PROJECT_NAME}_components PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -46,6 +47,7 @@ target_link_libraries(${PROJECT_NAME}_components PUBLIC
   angles::angles
   diagnostic_updater::diagnostic_updater
   drone_common::drone_common
+  Eigen3::Eigen
   ${nav_msgs_TARGETS}
   ${visualization_msgs_TARGETS}
   ${drone_interfaces_TARGETS}
@@ -59,14 +61,9 @@ rclcpp_components_register_node(${PROJECT_NAME}_components
   PLUGIN "world_model_pkg::OccupancyManager"
   EXECUTABLE occupancy_manager
 )
-
-add_executable(world_model_node src/world_model_node.cpp)
-target_link_libraries(world_model_node PUBLIC
-  rclcpp::rclcpp
-  ${nav_msgs_TARGETS}
-  ${drone_interfaces_TARGETS}
-  tf2_geometry_msgs::tf2_geometry_msgs
-  Eigen3::Eigen
+rclcpp_components_register_node(${PROJECT_NAME}_components
+  PLUGIN "world_model_pkg::WorldModelNode"
+  EXECUTABLE world_model_node
 )
 
 install(
@@ -80,11 +77,6 @@ install(TARGETS
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin
-)
-
-install(TARGETS
-  world_model_node
-  DESTINATION lib/${PROJECT_NAME}
 )
 
 if(BUILD_TESTING)
