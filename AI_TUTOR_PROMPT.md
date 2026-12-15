@@ -52,9 +52,9 @@ Start by confirming you understand these rules, giving me a 5-bullet big-picture
 
 ### Phase 3 — V2 Vision (`src/vision_pkg/`)
 11. `src/vision_pkg/src/camera_node.cpp` — 30 Hz `sensor_msgs/Image` publisher.
-12. `src/vision_pkg/src/detector_node.cpp` — Async `depth=1` worker thread, `CameraInfo` undistortion, 10 Hz Sobel floor-seam + `gazebo_color_mode` / YOLO & Depth ONNX detector + pure-IPM 24-ray `/mono_scan`.
-13. `src/vision_pkg/src/front_flow_node.cpp` & `downward_vision_node.cpp` — `CameraInfo`/rangefinder-calibrated 3-axis optical flow, `0.30 px` deadband, IQR-gated motion stereo, & ArUco precision landing.
-14. `src/vision_pkg/src/obstacle_manager.cpp` — Multi-frame track-hit filtering on `/tracked_objects_enriched` → `/obstacle_detected`.
+12. `src/vision_pkg/src/obstacle_manager.cpp` — Multi-frame track-hit filtering on `/tracked_objects_enriched` → `/obstacle_detected`.
+13. `src/vision_pkg/src/downward_vision_node.cpp` & `front_flow_node.cpp` — `CameraInfo`/rangefinder-calibrated optical flow, `0.30 px` deadband, 3-axis derotation, IQR-gated motion stereo, & ArUco precision landing.
+14. `src/vision_pkg/src/detector_node.cpp` — *(Read in 4 blocks `[1/4]..[4/4]`)*: async `depth=1` worker, Gazebo HSV colors, real-world Sobel/YOLO ONNX, & pure-IPM 24-ray `/mono_scan`.
 
 ### Phase 4 — V3 Tracking (`src/tracking_pkg/`)
 15. `src/tracking_pkg/src/tracker_node.cpp` — 2D Kalman Filter + Hungarian matching.

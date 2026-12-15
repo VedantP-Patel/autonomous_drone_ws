@@ -50,35 +50,8 @@ public:
     this->declare_parameter("num_scan_rays", 24);
     this->declare_parameter("max_scan_range", 8.0);
 
-    const std::string model_path = this->get_parameter("model_path").as_string();
-    if (!model_path.empty() && std::filesystem::exists(model_path) &&
-        std::filesystem::file_size(model_path) > 1024)
-    {
-      try {
-        net_ = cv::dnn::readNetFromONNX(model_path);
-        net_.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
-        net_.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
-        has_dnn_ = !net_.empty();
-        RCLCPP_INFO(this->get_logger(), "Loaded ONNX detector model: %s", model_path.c_str());
-      } catch (const std::exception & e) {
-        RCLCPP_WARN(this->get_logger(), "Failed loading ONNX (%s), falling back", e.what());
-      }
-    }
-
-    const std::string depth_path = this->get_parameter("depth_model_path").as_string();
-    if (!depth_path.empty() && std::filesystem::exists(depth_path) &&
-        std::filesystem::file_size(depth_path) > 1024)
-    {
-      try {
-        depth_net_ = cv::dnn::readNetFromONNX(depth_path);
-        depth_net_.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
-        depth_net_.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
-        has_depth_dnn_ = !depth_net_.empty();
-        RCLCPP_INFO(this->get_logger(), "Loaded ONNX monocular depth model: %s", depth_path.c_str());
-      } catch (const std::exception & e) {
-        RCLCPP_WARN(this->get_logger(), "Failed loading depth ONNX (%s), using geometry+flow scan", e.what());
-      }
-    }
+    has_dnn_ = load_onnx_net(this->get_parameter("model_path").as_string(), net_, "detector");
+    has_depth_dnn_ = load_onnx_net(this->get_parameter("depth_model_path").as_string(), depth_net_, "depth");
 
     auto sensor_qos = rclcpp::SensorDataQoS();
     const std::string topic = this->get_parameter("image_topic").as_string();
@@ -143,6 +116,44 @@ public:
   }
 
 private:
+  // === [1/4] Shared Helpers & Camera Intrinsics ===
+  bool load_onnx_net(const std::string & path, cv::dnn::Net & net, const char * tag) {
+    if (path.empty() || !std::filesystem::exists(path) || std::filesystem::file_size(path) <= 1024) {
+      return false;
+    }
+    try {
+      net = cv::dnn::readNetFromONNX(path);
+      net.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
+      net.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
+      const bool ok = !net.empty();
+      RCLCPP_INFO(this->get_logger(), "Loaded ONNX %s model: %s", tag, path.c_str());
+      return ok;
+    } catch (const std::exception & e) {
+      RCLCPP_WARN(this->get_logger(), "Failed loading ONNX %s (%s), falling back", tag, e.what());
+      return false;
+    }
+  }
+
+  static void add_detection(
+    drone_interfaces::msg::Detections & out,
+    const std::string & label,
+    float conf,
+    int x, int y, int width, int height,
+    const builtin_interfaces::msg::Time & stamp)
+  {
+    drone_interfaces::msg::Detection det;
+    det.label = label;
+    det.confidence = conf;
+    det.x = x;
+    det.y = y;
+    det.width = width;
+    det.height = height;
+    det.center_x = static_cast<float>(x + width * 0.5f);
+    det.center_y = static_cast<float>(y + height * 0.5f);
+    det.stamp = stamp;
+    out.detections.push_back(det);
+  }
+
   void cam_info_callback(const sensor_msgs::msg::CameraInfo::SharedPtr msg) {
     if (msg->k[0] <= 1.0 || msg->k[4] <= 1.0 || msg->width == 0 || msg->height == 0) {
       return;
@@ -157,6 +168,7 @@ private:
     cam_model_.fromCameraInfo(ci);
   }
 
+  // === [2/4] Simulation Color & CAD Wall Detectors ===
   void detect_color_contours(
     const cv::Mat & hsv,
     const std::string & label,
@@ -185,17 +197,7 @@ private:
       if (box.width < min_w || box.height < min_h) {
         continue;
       }
-      drone_interfaces::msg::Detection det;
-      det.label = label;
-      det.confidence = conf;
-      det.x = box.x;
-      det.y = box.y;
-      det.width = box.width;
-      det.height = box.height;
-      det.center_x = static_cast<float>(box.x + box.width * 0.5f);
-      det.center_y = static_cast<float>(box.y + box.height * 0.5f);
-      det.stamp = stamp;
-      out.detections.push_back(det);
+      add_detection(out, label, conf, box.x, box.y, box.width, box.height, stamp);
     }
   }
 
@@ -249,23 +251,13 @@ private:
           if (!full_span && !close_tall_wall && (col_box.height < 80 || abs_top >= horizon_y - 15 || abs_bot <= horizon_y + 22)) {
             continue;
           }
-
-          drone_interfaces::msg::Detection det;
-          det.label = "wall";
-          det.confidence = 0.85f;
-          det.x = sx + col_box.x;
-          det.y = abs_top;
-          det.width = col_box.width;
-          det.height = col_box.height;
-          det.center_x = static_cast<float>(det.x + det.width * 0.5f);
-          det.center_y = static_cast<float>(det.y + det.height * 0.5f);
-          det.stamp = stamp;
-          out.detections.push_back(det);
+          add_detection(out, "wall", 0.85f, sx + col_box.x, abs_top, col_box.width, col_box.height, stamp);
         }
       }
     }
   }
 
+  // === [3/4] Real-World Floor-Seam & YOLO11n ONNX Detectors ===
   // Color-agnostic real-world floor-seam detector (works on carpet, grass, tile, drywall, concrete, STL)
   void detect_floor_seam_obstacles(
     const cv::Mat & hsv,
@@ -399,18 +391,7 @@ private:
       if (first_top >= 0 && above_non_sky >= 6 && last_obstacle_y >= min_bot) {
         const int box_h = last_obstacle_y - first_top;
         if (box_h < 70) continue;
-
-        drone_interfaces::msg::Detection det;
-        det.label = "wall";
-        det.confidence = 0.78f;
-        det.x = sx;
-        det.y = first_top;
-        det.width = slice_w;
-        det.height = box_h;
-        det.center_x = static_cast<float>(sx + slice_w * 0.5f);
-        det.center_y = static_cast<float>(first_top + box_h * 0.5f);
-        det.stamp = stamp;
-        out.detections.push_back(det);
+        add_detection(out, "wall", 0.78f, sx, first_top, slice_w, box_h, stamp);
       }
     }
   }
@@ -470,20 +451,19 @@ private:
     std::vector<int> keep;
     cv::dnn::NMSBoxes(boxes, scores, static_cast<float>(conf_thresh), 0.45f, keep);
     for (int idx : keep) {
-      drone_interfaces::msg::Detection det;
-      det.label = (class_ids[idx] == 0) ? "person" : "pillar";
-      det.confidence = scores[idx];
-      det.x = std::max(0, boxes[idx].x);
-      det.y = std::max(0, boxes[idx].y);
-      det.width = boxes[idx].width;
-      det.height = boxes[idx].height;
-      det.center_x = static_cast<float>(det.x + det.width * 0.5f);
-      det.center_y = static_cast<float>(det.y + det.height * 0.5f);
-      det.stamp = stamp;
-      out.detections.push_back(det);
+      add_detection(
+        out,
+        (class_ids[idx] == 0) ? "person" : "pillar",
+        scores[idx],
+        std::max(0, boxes[idx].x),
+        std::max(0, boxes[idx].y),
+        boxes[idx].width,
+        boxes[idx].height,
+        stamp);
     }
   }
 
+  // === [4/4] 24-Ray Monocular Pseudo-LiDAR (/mono_scan) & Async Worker ===
   void publish_mono_scan(
     const cv::Mat & bgr,
     const drone_interfaces::msg::Detections & detections,

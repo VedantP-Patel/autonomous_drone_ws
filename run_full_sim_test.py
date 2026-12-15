@@ -247,7 +247,7 @@ def run_suite() -> int:
         print(f'[{status}] {name}' + (f' ({detail})' if detail else ''))
 
     # Phase A: Full Stack + Dual-Monocular Flow/ArUco + A* Detour + Complete Mission
-    stack_procs = [
+    base_procs = [
         subprocess.Popen(['ros2', 'run', 'vision_pkg', 'front_flow_node'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
         subprocess.Popen(['ros2', 'run', 'vision_pkg', 'downward_vision_node'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
         subprocess.Popen(['ros2', 'run', 'tracking_pkg', 'tracker_node'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
@@ -259,18 +259,39 @@ def run_suite() -> int:
         subprocess.Popen(['ros2', 'run', 'planning_pkg', 'behavior_manager'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
         subprocess.Popen(['ros2', 'run', 'planning_pkg', 'avoidance_planner'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
         subprocess.Popen(['ros2', 'run', 'planning_pkg', 'path_planner'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
-        subprocess.Popen(['ros2', 'run', 'isdc_autonomy', 'mock_drone'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
-        subprocess.Popen([
-            'ros2', 'run', 'isdc_autonomy', 'mission_controller',
-            '--ros-args', '-p', 'max_speed:=8.0', '-p', 'hover_duration:=0.4',
-        ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
     ]
+    stack_procs = list(base_procs)
 
     bat = BatteryState()
     bat.percentage = 0.95
 
     try:
-        spin_for(node, 1.5)
+        wait_for_subs(node, [node.front_img_pub, node.down_img_pub, node.det_pub], topics=('/flow_status', '/landing_target'))
+        spin_for(node, 0.5)
+
+        # Test 1f: Front Optical Flow looming response (before mock_drone/controller start yawing)
+        textured = np.zeros((240, 320, 3), dtype=np.uint8)
+        rng = np.random.default_rng(42)
+        for _ in range(120):
+            px, py = int(rng.integers(30, 290)), int(rng.integers(30, 210))
+            cv2.rectangle(textured, (px - 5, py - 5), (px + 5, py + 5), (220, 220, 220), -1)
+        for scale in [1.0, 1.15, 1.32, 1.50]:
+            M = cv2.getRotationMatrix2D((160, 120), 0.0, scale)
+            zoomed = cv2.warpAffine(textured, M, (320, 240))
+            node.front_img_pub.publish(make_bgr_image_msg(node, zoomed, 'front_camera_optical'))
+            spin_for(node, 0.08)
+        spin_for(node, 0.15)
+        flow_ttc_ok = node.flow_status is not None and node.flow_status.center_ttc < 10.0
+        flow_ttc_detail = f'center_ttc={node.flow_status.center_ttc:.2f}s' if node.flow_status else 'none'
+
+        stack_procs.extend([
+            subprocess.Popen(['ros2', 'run', 'isdc_autonomy', 'mock_drone'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+            subprocess.Popen([
+                'ros2', 'run', 'isdc_autonomy', 'mission_controller',
+                '--ros-args', '-p', 'max_speed:=8.0', '-p', 'hover_duration:=0.4',
+            ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
+        ])
+        spin_for(node, 1.2)
         for _ in range(15):
             node.bat_pub.publish(bat)
             spin_for(node, 0.2)
@@ -304,19 +325,7 @@ def run_suite() -> int:
             print(render_downsampled_grid(node.occ))
             print()
 
-        # Test 1f: Front Optical Flow looming response
-        textured = np.zeros((240, 320, 3), dtype=np.uint8)
-        rng = np.random.default_rng(42)
-        for _ in range(120):
-            px, py = int(rng.integers(30, 290)), int(rng.integers(30, 210))
-            cv2.rectangle(textured, (px - 5, py - 5), (px + 5, py + 5), (220, 220, 220), -1)
-        for scale in [1.0, 1.15, 1.32]:
-            M = cv2.getRotationMatrix2D((160, 120), 0.0, scale)
-            zoomed = cv2.warpAffine(textured, M, (320, 240))
-            node.front_img_pub.publish(make_bgr_image_msg(node, zoomed, 'front_camera_optical'))
-            spin_for(node, 0.06)
-        check('Test 1f: Front Optical Flow TTC', node.flow_status is not None and node.flow_status.center_ttc < 10.0,
-              f'center_ttc={node.flow_status.center_ttc:.2f}s' if node.flow_status else 'none')
+        check('Test 1f: Front Optical Flow TTC', flow_ttc_ok, flow_ttc_detail)
 
         # Test 1g: Downward ArUco Pad Precision Landing target detection
         down_img = np.full((240, 320, 3), 240, dtype=np.uint8)
