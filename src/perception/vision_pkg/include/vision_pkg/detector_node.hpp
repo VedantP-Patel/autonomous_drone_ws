@@ -58,7 +58,9 @@ private:
   void camInfoCallback(const sensor_msgs::msg::CameraInfo::SharedPtr msg);
   void stopWorker();
   void workerLoop();
-  void processFrame(cv::Mat frame, const builtin_interfaces::msg::Time & stamp);
+  void processFrame(
+    const sensor_msgs::msg::Image::ConstSharedPtr & msg,
+    const builtin_interfaces::msg::Time & stamp);
 
   std::unique_ptr<pluginlib::ClassLoader<IDetector>> plugin_loader_;
   std::shared_ptr<IDetector> detector_plugin_;
@@ -97,8 +99,9 @@ private:
   std::mutex worker_mutex_;
   std::condition_variable worker_cv_;
   std::thread worker_thread_;
-  cv::Mat pending_frame_;
+  sensor_msgs::msg::Image::ConstSharedPtr pending_msg_;
   builtin_interfaces::msg::Time pending_stamp_;
+  cv::Mat undist_buf_;
   bool has_pending_frame_ = false;
   bool stop_worker_ = false;
 };

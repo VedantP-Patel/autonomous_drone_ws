@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "planning_pkg/planner_interface.hpp"
+#include "planning_pkg/search_arena.hpp"
 
 namespace planning_pkg
 {
@@ -35,6 +36,7 @@ public:
 
 private:
   PlannerConfig config_;
+  PlannerSearchArena arena_;
 };
 
 }  // namespace planning_pkg

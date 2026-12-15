@@ -273,20 +273,12 @@ void DetectorNode::imageCallback(const sensor_msgs::msg::Image::SharedPtr msg)
   }
   last_detection_time_ = now;
 
-  cv_bridge::CvImageConstPtr cv_ptr;
-  try {
-    cv_ptr = cv_bridge::toCvShare(msg, "bgr8");
-  } catch (const cv_bridge::Exception & e) {
-    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "cv_bridge error: %s", e.what());
-    return;
-  }
-
   const auto stamp = (msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0) ?
     rclcpp::Time(now).operator builtin_interfaces::msg::Time() :
     msg->header.stamp;
   {
     std::lock_guard<std::mutex> lock(worker_mutex_);
-    pending_frame_ = cv_ptr->image.clone();
+    pending_msg_ = msg;
     pending_stamp_ = stamp;
     has_pending_frame_ = true;
   }
@@ -296,7 +288,7 @@ void DetectorNode::imageCallback(const sensor_msgs::msg::Image::SharedPtr msg)
 void DetectorNode::workerLoop()
 {
   while (true) {
-    cv::Mat frame;
+    sensor_msgs::msg::Image::ConstSharedPtr msg;
     builtin_interfaces::msg::Time stamp;
     {
       std::unique_lock<std::mutex> lock(worker_mutex_);
@@ -304,18 +296,31 @@ void DetectorNode::workerLoop()
       if (stop_worker_) {
         break;
       }
-      frame = std::move(pending_frame_);
+      msg = std::move(pending_msg_);
       stamp = pending_stamp_;
       has_pending_frame_ = false;
     }
-    if (!frame.empty()) {
-      processFrame(std::move(frame), stamp);
+    if (msg) {
+      processFrame(msg, stamp);
     }
   }
 }
 
-void DetectorNode::processFrame(cv::Mat frame, const builtin_interfaces::msg::Time & stamp)
+void DetectorNode::processFrame(
+  const sensor_msgs::msg::Image::ConstSharedPtr & msg,
+  const builtin_interfaces::msg::Time & stamp)
 {
+  cv_bridge::CvImageConstPtr cv_ptr;
+  try {
+    cv_ptr = cv_bridge::toCvShare(msg, "bgr8");
+  } catch (const cv_bridge::Exception & e) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "cv_bridge error: %s", e.what());
+    return;
+  }
+  cv::Mat frame = cv_ptr->image;
+  if (frame.empty()) {
+    return;
+  }
   image_geometry::PinholeCameraModel cam_snap;
   double pitch_snap = 0.0;
   double z_snap = 2.0;
@@ -344,9 +349,8 @@ void DetectorNode::processFrame(cv::Mat frame, const builtin_interfaces::msg::Ti
     !cam_snap.distortionCoeffs().empty() &&
     cv::norm(cam_snap.distortionCoeffs(), cv::NORM_INF) > 1e-6)
   {
-    cv::Mat undist;
-    cam_snap.rectifyImage(frame, undist);
-    frame = undist;
+    cam_snap.rectifyImage(frame, undist_buf_);
+    frame = undist_buf_;
   }
 
   const double hfov = get_parameter("hfov_rad").as_double();
@@ -367,12 +371,12 @@ void DetectorNode::processFrame(cv::Mat frame, const builtin_interfaces::msg::Ti
   ctx.min_box_height = static_cast<int>(get_parameter("min_box_height").as_int());
   ctx.detect_walls = get_parameter("detect_walls").as_bool();
 
-  drone_interfaces::msg::Detections detections_msg;
+  auto detections_msg = std::make_unique<drone_interfaces::msg::Detections>();
   if (detector_plugin_) {
-    detector_plugin_->detect(frame, ctx, stamp, detections_msg);
+    detector_plugin_->detect(frame, ctx, stamp, *detections_msg);
   }
   int32_t next_id = 1;
-  for (auto & det : detections_msg.detections) {
+  for (auto & det : detections_msg->detections) {
     det.id = next_id++;
   }
 
@@ -383,16 +387,17 @@ void DetectorNode::processFrame(cv::Mat frame, const builtin_interfaces::msg::Ti
   scan_cfg.depth_input_size = static_cast<int>(get_parameter("depth_input_size").as_int());
 
   const bool flow_fresh = flow_snap && (this->now() - flow_time).seconds() < 0.6;
-  auto scan_msg = scan_builder_.buildScan(
-    frame, detections_msg, scan_cfg, cam_snap, use_cam,
-    pitch_snap, agl_snap, z_snap, slope_snap, odom_snap, horizon_y,
-    flow_fresh ? flow_snap.get() : nullptr, stamp);
+  auto scan_msg = std::make_unique<drone_interfaces::msg::MonoScan>(
+    scan_builder_.buildScan(
+      frame, *detections_msg, scan_cfg, cam_snap, use_cam,
+      pitch_snap, agl_snap, z_snap, slope_snap, odom_snap, horizon_y,
+      flow_fresh ? flow_snap.get() : nullptr, stamp));
 
   if (pub_->is_activated()) {
-    pub_->publish(detections_msg);
+    pub_->publish(std::move(detections_msg));
   }
   if (scan_pub_->is_activated()) {
-    scan_pub_->publish(scan_msg);
+    scan_pub_->publish(std::move(scan_msg));
   }
   diag_->tick();
 }

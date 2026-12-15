@@ -178,6 +178,19 @@ private:
   }
 
   void image_callback(const sensor_msgs::msg::Image::SharedPtr msg) {
+    const rclcpp::Time stamp = (msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0)
+      ? this->now()
+      : rclcpp::Time(msg->header.stamp);
+
+    if (!prev_pyr_.empty()) {
+      const double dt_raw = (stamp - last_stamp_).seconds();
+      const double max_fps = this->get_parameter("flow_fps").as_double();
+      const double min_dt = (max_fps > 0.0) ? (1.0 / max_fps) : 0.02;
+      if (dt_raw >= 0.0 && dt_raw < min_dt * 0.92) {
+        return;
+      }
+    }
+
     cv_bridge::CvImageConstPtr cv_ptr;
     try {
       cv_ptr = cv_bridge::toCvShare(msg, "mono8");
@@ -189,37 +202,18 @@ private:
       }
     }
 
-    cv::Mat gray;
     if (cv_ptr->image.cols != 320 || cv_ptr->image.rows != 240) {
-      cv::resize(cv_ptr->image, gray, cv::Size(320, 240), 0, 0, cv::INTER_AREA);
+      cv::resize(cv_ptr->image, curr_gray_buf_, cv::Size(320, 240), 0, 0, cv::INTER_AREA);
     } else {
-      gray = cv_ptr->image;
+      cv_ptr->image.copyTo(curr_gray_buf_);
     }
 
-    const rclcpp::Time stamp = (msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0)
-      ? this->now()
-      : rclcpp::Time(msg->header.stamp);
-    if (prev_gray_.empty()) {
-      prev_gray_ = gray.clone();
-      last_stamp_ = stamp;
-      // Run first ArUco check immediately before gating
-    } else {
-      const double dt_raw = (stamp - last_stamp_).seconds();
-      const double max_fps = this->get_parameter("flow_fps").as_double();
-      const double min_dt = (max_fps > 0.0) ? (1.0 / max_fps) : 0.02;
-      if (dt_raw >= 0.0 && dt_raw < min_dt * 0.92) {
-        return;
-      }
-      if (dt_raw < 0.0) {
-        prev_gray_ = gray.clone();
-        last_stamp_ = stamp;
-        return;
-      }
-    }
+    static const cv::Size kFlowWin(15, 15);
+    constexpr int kMaxLevel = 2;
 
     const double hfov = this->get_parameter("hfov_rad").as_double();
     const bool has_cam = cam_model_.initialized() && cam_model_.fx() > 1.0;
-    const double fx = has_cam ? cam_model_.fx() : (gray.cols / (2.0 * std::tan(hfov * 0.5)));
+    const double fx = has_cam ? cam_model_.fx() : (curr_gray_buf_.cols / (2.0 * std::tan(hfov * 0.5)));
     const double fy = has_cam ? cam_model_.fy() : fx;
 
     const double aruco_fps = this->get_parameter("aruco_fps").as_double();
@@ -227,36 +221,39 @@ private:
     if (last_aruco_scan_.nanoseconds() == 0 || (stamp - last_aruco_scan_).seconds() >= aruco_period ||
         (stamp - last_aruco_scan_).seconds() < 0.0)
     {
-      detect_landing_pad(gray, stamp, fx, fy);
+      detect_landing_pad(curr_gray_buf_, stamp, fx, fy);
       last_aruco_scan_ = stamp;
     }
 
-    if (last_stamp_.nanoseconds() == 0 || stamp == last_stamp_) {
+    if (prev_pyr_.empty() || last_stamp_.nanoseconds() == 0 || (stamp - last_stamp_).seconds() <= 0.0) {
+      cv::buildOpticalFlowPyramid(curr_gray_buf_, prev_pyr_, kFlowWin, kMaxLevel, true);
+      std::swap(prev_gray_buf_, curr_gray_buf_);
+      last_stamp_ = stamp;
       return;
     }
     const double dt = (stamp - last_stamp_).seconds();
 
-    std::vector<cv::Point2f> prev_pts;
-    cv::goodFeaturesToTrack(prev_gray_, prev_pts, 60, 0.01, 14.0);
-    if (prev_pts.size() >= 6) {
-      std::vector<cv::Point2f> next_pts;
-      std::vector<uchar> status;
-      std::vector<float> err;
-      cv::calcOpticalFlowPyrLK(prev_gray_, gray, prev_pts, next_pts, status, err, cv::Size(17, 17), 3);
+    prev_pts_buf_.clear();
+    cv::goodFeaturesToTrack(prev_gray_buf_, prev_pts_buf_, 60, 0.01, 14.0);
+    if (prev_pts_buf_.size() >= 6) {
+      cv::buildOpticalFlowPyramid(curr_gray_buf_, next_pyr_, kFlowWin, kMaxLevel, true);
+      next_pts_buf_.clear();
+      status_buf_.clear();
+      err_buf_.clear();
+      cv::calcOpticalFlowPyrLK(
+        prev_pyr_, next_pyr_, prev_pts_buf_, next_pts_buf_, status_buf_, err_buf_, kFlowWin, kMaxLevel);
 
-      std::vector<double> dus, dvs;
-      std::vector<FlowSample> agl_samples;
-      dus.reserve(prev_pts.size());
-      dvs.reserve(prev_pts.size());
-      agl_samples.reserve(prev_pts.size());
-      for (size_t i = 0; i < prev_pts.size(); ++i) {
-        if (status[i] && err[i] < 15.0f) {
-          const double du_raw = next_pts[i].x - prev_pts[i].x;
-          const double dv_raw = next_pts[i].y - prev_pts[i].y;
-          dus.push_back(du_raw);
-          dvs.push_back(dv_raw);
-          agl_samples.push_back({
-            prev_pts[i].x, prev_pts[i].y,
+      dus_buf_.clear();
+      dvs_buf_.clear();
+      agl_samples_buf_.clear();
+      for (size_t i = 0; i < prev_pts_buf_.size(); ++i) {
+        if (status_buf_[i] && err_buf_[i] < 15.0f) {
+          const double du_raw = next_pts_buf_[i].x - prev_pts_buf_[i].x;
+          const double dv_raw = next_pts_buf_[i].y - prev_pts_buf_[i].y;
+          dus_buf_.push_back(du_raw);
+          dvs_buf_.push_back(dv_raw);
+          agl_samples_buf_.push_back({
+            prev_pts_buf_[i].x, prev_pts_buf_[i].y,
             du_raw + gyro_x_ * fx * dt,
             dv_raw + gyro_y_ * fy * dt});
         }
@@ -265,36 +262,37 @@ private:
       const bool fresh_aruco = has_aruco_alt_ && ((stamp - last_aruco_time_).seconds() < 0.6);
       const bool fresh_range = has_range_ && ((this->now() - last_range_time_).seconds() < 0.5);
       const auto agl_out = agl_estimator_.update(
-        agl_samples, vx_world_, vy_world_, baro_z_, dt, fx, fy,
-        static_cast<double>(gray.cols), static_cast<double>(gray.rows),
+        agl_samples_buf_, vx_world_, vy_world_, baro_z_, dt, fx, fy,
+        static_cast<double>(curr_gray_buf_.cols), static_cast<double>(curr_gray_buf_.rows),
         fresh_range, range_z_, fresh_aruco, last_aruco_alt_);
 
-      drone_interfaces::msg::TerrainStatus terrain_msg;
-      terrain_msg.header.stamp = stamp;
-      terrain_msg.header.frame_id = "base_link";
-      terrain_msg.agl_m = static_cast<float>(agl_out.agl_m);
-      terrain_msg.terrain_z_m = static_cast<float>(agl_out.terrain_z_m);
-      terrain_msg.slope_pitch_rad = static_cast<float>(agl_out.slope_pitch_rad);
-      terrain_msg.slope_roll_rad = static_cast<float>(agl_out.slope_roll_rad);
-      terrain_msg.under_belly_clearance_m = static_cast<float>(agl_out.under_belly_clearance_m);
-      terrain_msg.safe_to_land = agl_out.safe_to_land;
-      terrain_msg.confidence = static_cast<float>(agl_out.confidence);
-      terrain_pub_->publish(terrain_msg);
+      auto terrain_msg = std::make_unique<drone_interfaces::msg::TerrainStatus>();
+      terrain_msg->header.stamp = stamp;
+      terrain_msg->header.frame_id = "base_link";
+      terrain_msg->agl_m = static_cast<float>(agl_out.agl_m);
+      terrain_msg->terrain_z_m = static_cast<float>(agl_out.terrain_z_m);
+      terrain_msg->slope_pitch_rad = static_cast<float>(agl_out.slope_pitch_rad);
+      terrain_msg->slope_roll_rad = static_cast<float>(agl_out.slope_roll_rad);
+      terrain_msg->under_belly_clearance_m = static_cast<float>(agl_out.under_belly_clearance_m);
+      terrain_msg->safe_to_land = agl_out.safe_to_land;
+      terrain_msg->confidence = static_cast<float>(agl_out.confidence);
+      terrain_pub_->publish(std::move(terrain_msg));
 
-      if (dus.size() >= 4) {
-        const double raw_du_med = median_val(dus);
-        const double raw_dv_med = median_val(dvs);
-        std::vector<double> filtered_du, filtered_dv;
-        filtered_du.reserve(dus.size());
-        filtered_dv.reserve(dvs.size());
-        for (size_t i = 0; i < dus.size(); ++i) {
-          if (std::abs(dus[i] - raw_du_med) <= 12.0 && std::abs(dvs[i] - raw_dv_med) <= 12.0) {
-            filtered_du.push_back(dus[i]);
-            filtered_dv.push_back(dvs[i]);
+      if (dus_buf_.size() >= 4) {
+        const double raw_du_med = median_val(dus_buf_);
+        const double raw_dv_med = median_val(dvs_buf_);
+        filtered_du_buf_.clear();
+        filtered_dv_buf_.clear();
+        for (size_t i = 0; i < dus_buf_.size(); ++i) {
+          if (std::abs(dus_buf_[i] - raw_du_med) <= 12.0 &&
+              std::abs(dvs_buf_[i] - raw_dv_med) <= 12.0)
+          {
+            filtered_du_buf_.push_back(dus_buf_[i]);
+            filtered_dv_buf_.push_back(dvs_buf_[i]);
           }
         }
-        const double clean_du = filtered_du.empty() ? raw_du_med : median_val(filtered_du);
-        const double clean_dv = filtered_dv.empty() ? raw_dv_med : median_val(filtered_dv);
+        const double clean_du = filtered_du_buf_.empty() ? raw_du_med : median_val(filtered_du_buf_);
+        const double clean_dv = filtered_dv_buf_.empty() ? raw_dv_med : median_val(filtered_dv_buf_);
 
         // Pitch (+gyro_y) shifts ground along image Y (dv < 0); Roll (+gyro_x) shifts ground along image X (du < 0)
         const double du_med = clean_du + gyro_x_ * fx * dt;
@@ -317,41 +315,44 @@ private:
         tf2::Quaternion q_yaw;
         q_yaw.setRPY(0.0, 0.0, yaw_);
 
-        nav_msgs::msg::Odometry vo;
-        vo.header.stamp = stamp;
-        vo.header.frame_id = "odom";
-        vo.child_frame_id = "base_link";
-        vo.pose.pose.position.x = est_x_;
-        vo.pose.pose.position.y = est_y_;
-        vo.pose.pose.position.z = ref_z;
-        vo.pose.pose.orientation = tf2::toMsg(q_yaw);
-        vo.twist.twist.linear.x = v_enu.x();
-        vo.twist.twist.linear.y = v_enu.y();
-        const double vel_var = (filtered_du.size() >= 6) ? 0.04 : 0.25;
-        vo.twist.covariance[0] = vel_var;
-        vo.twist.covariance[7] = vel_var;
-        vo.twist.covariance[14] = 0.25;
-        vo.pose.covariance[0] = 0.08;
-        vo.pose.covariance[7] = 0.08;
-        vo.pose.covariance[14] = 0.25;
-        vis_odom_pub_->publish(vo);
+        auto vo = std::make_unique<nav_msgs::msg::Odometry>();
+        vo->header.stamp = stamp;
+        vo->header.frame_id = "odom";
+        vo->child_frame_id = "base_link";
+        vo->pose.pose.position.x = est_x_;
+        vo->pose.pose.position.y = est_y_;
+        vo->pose.pose.position.z = ref_z;
+        vo->pose.pose.orientation = tf2::toMsg(q_yaw);
+        vo->twist.twist.linear.x = v_enu.x();
+        vo->twist.twist.linear.y = v_enu.y();
+        const double vel_var = (filtered_du_buf_.size() >= 6) ? 0.04 : 0.25;
+        vo->twist.covariance[0] = vel_var;
+        vo->twist.covariance[7] = vel_var;
+        vo->twist.covariance[14] = 0.25;
+        vo->pose.covariance[0] = 0.08;
+        vo->pose.covariance[7] = 0.08;
+        vo->pose.covariance[14] = 0.25;
+        vis_odom_pub_->publish(std::move(vo));
       } else {
-        nav_msgs::msg::Odometry vo;
-        vo.header.stamp = stamp;
-        vo.header.frame_id = "odom";
-        vo.child_frame_id = "base_link";
-        vo.pose.pose.position.x = est_x_;
-        vo.pose.pose.position.y = est_y_;
-        vo.pose.pose.position.z = baro_z_;
-        vo.pose.pose.orientation.z = std::sin(yaw_ * 0.5);
-        vo.pose.pose.orientation.w = std::cos(yaw_ * 0.5);
-        vo.twist.covariance[0] = 999.0;
-        vo.twist.covariance[7] = 999.0;
-        vis_odom_pub_->publish(vo);
+        auto vo = std::make_unique<nav_msgs::msg::Odometry>();
+        vo->header.stamp = stamp;
+        vo->header.frame_id = "odom";
+        vo->child_frame_id = "base_link";
+        vo->pose.pose.position.x = est_x_;
+        vo->pose.pose.position.y = est_y_;
+        vo->pose.pose.position.z = baro_z_;
+        vo->pose.pose.orientation.z = std::sin(yaw_ * 0.5);
+        vo->pose.pose.orientation.w = std::cos(yaw_ * 0.5);
+        vo->twist.covariance[0] = 999.0;
+        vo->twist.covariance[7] = 999.0;
+        vis_odom_pub_->publish(std::move(vo));
       }
+      std::swap(prev_pyr_, next_pyr_);
+    } else {
+      cv::buildOpticalFlowPyramid(curr_gray_buf_, prev_pyr_, kFlowWin, kMaxLevel, true);
     }
 
-    prev_gray_ = gray.clone();
+    std::swap(prev_gray_buf_, curr_gray_buf_);
     last_stamp_ = stamp;
   }
 
@@ -366,7 +367,17 @@ private:
 
   OpticalFlowAglEstimator agl_estimator_;
   cv::aruco::ArucoDetector aruco_detector_;
-  cv::Mat prev_gray_;
+  cv::Mat prev_gray_buf_;
+  cv::Mat curr_gray_buf_;
+  std::vector<cv::Mat> prev_pyr_;
+  std::vector<cv::Mat> next_pyr_;
+  std::vector<cv::Point2f> prev_pts_buf_;
+  std::vector<cv::Point2f> next_pts_buf_;
+  std::vector<uchar> status_buf_;
+  std::vector<float> err_buf_;
+  std::vector<double> dus_buf_, dvs_buf_;
+  std::vector<double> filtered_du_buf_, filtered_dv_buf_;
+  std::vector<FlowSample> agl_samples_buf_;
   rclcpp::Time last_stamp_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_aruco_scan_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_aruco_time_{0, 0, RCL_ROS_TIME};

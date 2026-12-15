@@ -5,7 +5,9 @@
 #define VISION_PKG__FLOOR_SEAM_DETECTOR_HPP_
 
 #include <string>
+#include <vector>
 
+#include "opencv2/core.hpp"
 #include "vision_pkg/detector_interface.hpp"
 
 namespace vision_pkg
@@ -31,6 +33,12 @@ private:
   int last_floor_mad_ = 15;
   double last_floor_ref_sec_ = -10.0;
   bool has_floor_ref_ = false;
+  cv::Mat hsv_buf_;
+  cv::Mat v_chan_buf_;
+  cv::Mat sobel_y_buf_;
+  std::vector<int> fs_;
+  std::vector<int> fv_;
+  std::vector<int> v_devs_;
 };
 
 }  // namespace vision_pkg

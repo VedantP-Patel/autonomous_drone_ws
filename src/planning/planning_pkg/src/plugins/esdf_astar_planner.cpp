@@ -162,47 +162,36 @@ bool EsdfAStarPlanner::makePlanWithHeight(
   }
 
   const int n_cells = w * h;
-  std::vector<double> g_score(static_cast<size_t>(n_cells), std::numeric_limits<double>::infinity());
-  std::vector<double> node_z(static_cast<size_t>(n_cells), goal_world.z);
-  std::vector<int> parent(static_cast<size_t>(n_cells), -1);
-  std::vector<bool> closed(static_cast<size_t>(n_cells), false);
-
-  struct NodeEntry
-  {
-    double f;
-    int idx;
-    bool operator>(const NodeEntry & o) const {return f > o.f;}
-  };
-  std::priority_queue<NodeEntry, std::vector<NodeEntry>, std::greater<NodeEntry>> open;
+  arena_.beginSearch(n_cells);
 
   const int start_idx = sy * w + sx;
   const int goal_idx = gy * w + gx;
   const bool started_in_lethal = (cell_cost(sx, sy) >= config_.lethal_cost_threshold);
-  g_score[static_cast<size_t>(start_idx)] = 0.0;
-  node_z[static_cast<size_t>(start_idx)] = std::max(start.z, goal_world.z);
-  open.push({std::hypot(gx - sx, gy - sy), start_idx});
+  arena_.setNode(
+    start_idx, 0.0f, static_cast<float>(std::max(start.z, goal_world.z)), -1);
+  arena_.pushOpen(static_cast<float>(std::hypot(gx - sx, gy - sy)), start_idx);
 
   constexpr int kDxs[8] = {1, -1, 0, 0, 1, 1, -1, -1};
   constexpr int kDys[8] = {0, 0, 1, -1, 1, -1, 1, -1};
   constexpr double kStepCosts[8] = {1.0, 1.0, 1.0, 1.0, 1.4142, 1.4142, 1.4142, 1.4142};
 
   bool reached = false;
-  while (!open.empty()) {
-    const auto cur = open.top();
-    open.pop();
+  while (!arena_.empty()) {
+    const auto cur = arena_.popOpen();
     if (cur.idx == goal_idx) {
       reached = true;
       break;
     }
-    if (closed[static_cast<size_t>(cur.idx)]) {
+    if (arena_.isClosed(cur.idx)) {
       continue;
     }
-    closed[static_cast<size_t>(cur.idx)] = true;
+    arena_.setClosed(cur.idx);
 
     const int cx = cur.idx % w;
     const int cy = cur.idx / w;
     const int8_t cur_c = cell_cost(cx, cy);
-    const double cur_z = node_z[static_cast<size_t>(cur.idx)];
+    const double cur_z = arena_.getZ(cur.idx);
+    const float cur_g = arena_.getG(cur.idx);
     for (int k = 0; k < 8; ++k) {
       const int nx = cx + kDxs[k];
       const int ny = cy + kDys[k];
@@ -210,7 +199,7 @@ bool EsdfAStarPlanner::makePlanWithHeight(
         continue;
       }
       const int n_idx = ny * w + nx;
-      if (closed[static_cast<size_t>(n_idx)]) {
+      if (arena_.isClosed(n_idx)) {
         continue;
       }
 
@@ -223,12 +212,10 @@ bool EsdfAStarPlanner::makePlanWithHeight(
         continue;
       }
 
-      const double tentative = g_score[static_cast<size_t>(cur.idx)] + step_c;
-      if (tentative < g_score[static_cast<size_t>(n_idx)]) {
-        g_score[static_cast<size_t>(n_idx)] = tentative;
-        node_z[static_cast<size_t>(n_idx)] = nz;
-        parent[static_cast<size_t>(n_idx)] = cur.idx;
-        open.push({tentative + std::hypot(gx - nx, gy - ny), n_idx});
+      const float tentative = cur_g + static_cast<float>(step_c);
+      if (tentative < arena_.getG(n_idx)) {
+        arena_.setNode(n_idx, tentative, static_cast<float>(nz), cur.idx);
+        arena_.pushOpen(tentative + static_cast<float>(std::hypot(gx - nx, gy - ny)), n_idx);
       }
     }
   }
@@ -238,12 +225,12 @@ bool EsdfAStarPlanner::makePlanWithHeight(
   }
 
   std::vector<geometry_msgs::msg::Point> raw;
-  for (int idx = goal_idx; idx != -1; idx = parent[static_cast<size_t>(idx)]) {
+  for (int idx = goal_idx; idx != -1; idx = arena_.getParent(idx)) {
     const auto wp = drone_common::gridToWorld(g.info, idx % w, idx / w);
     geometry_msgs::msg::Point pt;
     pt.x = wp.first;
     pt.y = wp.second;
-    pt.z = node_z[static_cast<size_t>(idx)];
+    pt.z = arena_.getZ(idx);
     raw.push_back(pt);
     if (idx == start_idx) {
       break;

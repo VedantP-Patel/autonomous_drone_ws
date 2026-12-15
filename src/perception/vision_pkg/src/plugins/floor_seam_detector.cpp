@@ -31,39 +31,36 @@ void FloorSeamDetector::detect(
     return;
   }
 
-  cv::Mat hsv;
-  cv::cvtColor(bgr, hsv, cv::COLOR_BGR2HSV);
+  cv::cvtColor(bgr, hsv_buf_, cv::COLOR_BGR2HSV);
 
   // 1. Sample bottom corridor floor patch [0.80H..0.95H, 0.25W..0.75W].
-  const int r0 = static_cast<int>(hsv.rows * 0.80);
-  const int r1 = static_cast<int>(hsv.rows * 0.95);
-  const int c0 = static_cast<int>(hsv.cols * 0.25);
-  const int c1 = static_cast<int>(hsv.cols * 0.75);
-  std::vector<int> fs, fv;
-  fs.reserve(300);
-  fv.reserve(300);
+  const int r0 = static_cast<int>(hsv_buf_.rows * 0.80);
+  const int r1 = static_cast<int>(hsv_buf_.rows * 0.95);
+  const int c0 = static_cast<int>(hsv_buf_.cols * 0.25);
+  const int c1 = static_cast<int>(hsv_buf_.cols * 0.75);
+  fs_.clear();
+  fv_.clear();
   for (int r = r0; r < r1; r += 4) {
-    const cv::Vec3b * row = hsv.ptr<cv::Vec3b>(r);
+    const cv::Vec3b * row = hsv_buf_.ptr<cv::Vec3b>(r);
     for (int c = c0; c < c1; c += 6) {
-      fs.push_back(row[c][1]);
-      fv.push_back(row[c][2]);
+      fs_.push_back(row[c][1]);
+      fv_.push_back(row[c][2]);
     }
   }
-  if (fs.size() < 40) {
+  if (fs_.size() < 40) {
     return;
   }
-  std::nth_element(fs.begin(), fs.begin() + fs.size() / 2, fs.end());
-  std::nth_element(fv.begin(), fv.begin() + fv.size() / 2, fv.end());
-  const int floor_s = fs[fs.size() / 2];
-  const int floor_v = fv[fv.size() / 2];
+  std::nth_element(fs_.begin(), fs_.begin() + fs_.size() / 2, fs_.end());
+  std::nth_element(fv_.begin(), fv_.begin() + fv_.size() / 2, fv_.end());
+  const int floor_s = fs_[fs_.size() / 2];
+  const int floor_v = fv_[fv_.size() / 2];
 
-  std::vector<int> v_devs;
-  v_devs.reserve(fv.size());
-  for (int v : fv) {
-    v_devs.push_back(std::abs(v - floor_v));
+  v_devs_.clear();
+  for (int v : fv_) {
+    v_devs_.push_back(std::abs(v - floor_v));
   }
-  std::nth_element(v_devs.begin(), v_devs.begin() + v_devs.size() / 2, v_devs.end());
-  const int v_mad = v_devs[v_devs.size() / 2];
+  std::nth_element(v_devs_.begin(), v_devs_.begin() + v_devs_.size() / 2, v_devs_.end());
+  const int v_mad = v_devs_[v_devs_.size() / 2];
 
   int ref_s = floor_s;
   int ref_v = floor_v;
@@ -93,9 +90,10 @@ void FloorSeamDetector::detect(
   }
 
   // 2. Scan vertical structure columns + horizontal floor-seam Sobel gradient cue.
-  cv::Mat v_chan, sobel_y;
-  cv::extractChannel(hsv, v_chan, 2);
-  cv::Sobel(v_chan, sobel_y, CV_16S, 0, 1, 3);
+  cv::extractChannel(hsv_buf_, v_chan_buf_, 2);
+  cv::Sobel(v_chan_buf_, sobel_y_buf_, CV_16S, 0, 1, 3);
+  const cv::Mat & hsv = hsv_buf_;
+  const cv::Mat & sobel_y = sobel_y_buf_;
 
   const int dv_thresh = std::max(30, 3 * ref_mad + 12);
   const int min_bot = std::min(hsv.rows - 2, ctx.horizon_y + 24);

@@ -1,6 +1,6 @@
 # AI Tutor Prompt — Learn `autonomous_drone_ws` Line by Line
 
-Copy and paste the **Master Prompt** below into another AI chat, then paste each file in the **Recommended Learning Order** one by one.
+Copy and paste the **Master Prompt** below into another AI chat, then paste each file in the **Recommended Learning Order** one by one (or follow our self-paced 60-hour curriculum in [docs/book/00_BOOK_INDEX.md](file:///home/vedan/autonomous_drone_ws/docs/book/00_BOOK_INDEX.md)).
 
 ---
 
@@ -15,9 +15,9 @@ You are my personal Robotics & ROS 2 C++ mentor. I built an industrial-structure
 - Navigation & World Model (`src/navigation/navigation_pkg`, `src/navigation/world_model_pkg`):
   - `navigation_pkg`: `distance_fusion_node`, `state_estimator`, `local_map_builder`, `path_executor`
   - `world_model_pkg`: `LogOddsGrid` (pose-synced `cv::LineIterator` raycaster + `cv::distanceTransform` ESDF), composable `OccupancyManager`, `world_model_node`
-- Planning (`src/planning/planning_pkg`): `IGlobalPlanner` (`pluginlib`: `EsdfAStarPlanner`), `PathSmoother` (LoS + cubic B-spline), composable `PathPlannerNode`, `behavior_manager`, `avoidance_planner`
-- Control & Sim (`src/control/mission_pkg`): `SafetyBubble`, `PursuitController`, `FailsafeMonitor`, composable `MissionControllerNode` (`LifecycleNode` + `/diagnostics`), `mock_drone`, `twist_relay`, `moving_obstacle`, `mars_arena.sdf`
-- Hardware & Bringup (`src/hardware/autopilot_bridge_pkg`, `src/bringup/launch_pkg`, `firmware/esp32_microros`): `px4_offboard_bridge`, `ardupilot_mavros_bridge`, `esp32_microros.ino`, `pi4b_composable.launch.py`, `gazebo.launch.py`
+- Planning (`src/planning/planning_pkg`): `IGlobalPlanner` (`pluginlib`: `LazyThetaStarPlanner`, `EsdfAStarPlanner`), `PlannerSearchArena`, `PathSmoother` (`elasticRelax` + cubic B-spline), composable `PathPlannerNode` & `BehaviorManager`, `avoidance_planner`
+- Control & Sim (`src/control/mission_pkg`): `SafetyBubble`, `PursuitController`, `TerrainFollower`, `FailsafeMonitor`, composable `MissionControllerNode` (`LifecycleNode` + `/diagnostics`), `mock_drone`, `twist_relay`, `moving_obstacle`, `generate_terrain.py`, `mars_arena.sdf` (`arena7575.STL` + `arena7575_hills.obj`)
+- Hardware & Bringup (`src/hardware/autopilot_bridge_pkg`, `src/bringup/launch_pkg`, `firmware/esp32_microros`): `px4_offboard_bridge`, `ardupilot_mavros_bridge`, `esp32_microros.ino`, `pi4b_composable.launch.py`, `px4_autonomy.launch.py`, `ardupilot_autonomy.launch.py`, `fastdds_pi4b_shm.xml`, `gazebo.launch.py`
 
 Your job is to teach me **every single line** of this codebase until I deeply understand both the C++ syntax and the robotics math/ROS 2 concepts behind it.
 
@@ -40,16 +40,16 @@ Start by confirming these rules, summarizing the pure-C++ Core -> Plugin -> Comp
 
 ### Phase 1 — Basics, Shared Math & Interfaces
 1. `src/control/mission_pkg/src/twist_relay.cpp` & `mock_drone.cpp` — Minimal ROS 2 nodes and body↔world kinematics.
-2. `src/interfaces/drone_interfaces/msg/*.msg` — `Detection`, `TrackedObject`, `FlowStatus`, `MonoScan`, `WorldObject`, `MissionState`.
+2. `src/interfaces/drone_interfaces/msg/*.msg` — `Detection`, `TrackedObject`, `FlowStatus`, `MonoScan`, `HeightMapGrid`, `TerrainStatus`, `WorldObject`, `MissionState`.
 3. `src/common/drone_common/include/drone_common/grid_utils.hpp` & `monocular_ipm.hpp` & `lifecycle_helpers.hpp` — Single-source grid math, IPM, `auto_start`, and `/diagnostics`.
 
 ### Phase 2 — Vision & Tracking (`src/perception/`)
-4. `src/perception/vision_pkg/src/obstacle_manager.cpp` & `src/perception/tracking_pkg/src/collision_predictor.cpp`
+4. `src/perception/vision_pkg/src/nodes/obstacle_manager.cpp` & `src/perception/tracking_pkg/src/collision_predictor.cpp`
 5. `src/perception/tracking_pkg/include/tracking_pkg/track_manager.hpp` & `src/core/track_manager.cpp` — Pure-C++ Kalman + Hungarian MOT (+ `src/tracker_node.cpp`).
 6. `src/perception/vision_pkg/include/vision_pkg/detector_interface.hpp` & `plugins.xml` — How `pluginlib` swaps detectors cleanly.
 7. `src/perception/vision_pkg/src/plugins/gazebo_color_detector.cpp`, `floor_seam_detector.cpp`, `yolo_onnx_detector.cpp` — Read one small (~100-line) plugin at a time!
 8. `src/perception/vision_pkg/src/core/mono_scan_builder.cpp` & `src/nodes/detector_node.cpp` — Pure scan synthesis + composable LifecycleNode wrapper.
-9. `src/perception/vision_pkg/src/downward_vision_node.cpp` & `front_flow_node.cpp`
+9. `src/perception/vision_pkg/src/core/optical_flow_estimators.cpp`, `src/nodes/downward_vision_node.cpp` & `src/nodes/front_flow_node.cpp`
 
 ### Phase 3 — Navigation & World Model (`src/navigation/`)
 10. `src/navigation/navigation_pkg/src/distance_fusion_node.cpp`, `state_estimator.cpp`, `local_map_builder.cpp`, `path_executor.cpp`
@@ -58,8 +58,8 @@ Start by confirming these rules, summarizing the pure-C++ Core -> Plugin -> Comp
 
 ### Phase 4 — Planning & Control (`src/planning/`, `src/control/`)
 13. `src/planning/planning_pkg/src/behavior_manager.cpp` & `avoidance_planner.cpp`
-14. `src/planning/planning_pkg/src/core/path_smoother.cpp`, `src/plugins/esdf_astar_planner.cpp`, `src/nodes/path_planner_node.cpp`
-15. `src/control/mission_pkg/include/isdc_autonomy/mission_types.hpp`, `src/core/safety_bubble.cpp`, `src/core/pursuit_controller.cpp`, `src/core/failsafe_monitor.cpp`
+14. `src/planning/planning_pkg/include/planning_pkg/search_arena.hpp`, `src/core/path_smoother.cpp`, `src/plugins/lazy_theta_star_planner.cpp`, `src/plugins/esdf_astar_planner.cpp`, `src/nodes/path_planner_node.cpp`
+15. `src/control/mission_pkg/include/isdc_autonomy/mission_types.hpp`, `src/core/safety_bubble.cpp`, `src/core/terrain_follower.cpp`, `src/core/pursuit_controller.cpp`, `src/core/failsafe_monitor.cpp`
 16. `src/control/mission_pkg/src/nodes/mission_controller_node.cpp`
 
 ### Phase 5 — Hardware HAL, Bringup & Automated Verification

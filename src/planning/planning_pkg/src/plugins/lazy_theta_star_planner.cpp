@@ -163,26 +163,14 @@ bool LazyThetaStarPlanner::makePlanWithHeight(
   }
 
   const int n_cells = w * h;
-  std::vector<double> g_score(static_cast<size_t>(n_cells), std::numeric_limits<double>::infinity());
-  std::vector<double> node_z(static_cast<size_t>(n_cells), goal_world.z);
-  std::vector<int> parent(static_cast<size_t>(n_cells), -1);
-  std::vector<bool> closed(static_cast<size_t>(n_cells), false);
-
-  struct NodeEntry
-  {
-    double f;
-    int idx;
-    bool operator>(const NodeEntry & o) const {return f > o.f;}
-  };
-  std::priority_queue<NodeEntry, std::vector<NodeEntry>, std::greater<NodeEntry>> open;
+  arena_.beginSearch(n_cells);
 
   const int start_idx = sy * w + sx;
   const int goal_idx = gy * w + gx;
   const bool started_in_lethal = (cell_cost(sx, sy) >= config_.lethal_cost_threshold);
-  g_score[static_cast<size_t>(start_idx)] = 0.0;
-  node_z[static_cast<size_t>(start_idx)] = std::max(start.z, goal_world.z);
-  parent[static_cast<size_t>(start_idx)] = start_idx;
-  open.push({std::hypot(gx - sx, gy - sy), start_idx});
+  arena_.setNode(
+    start_idx, 0.0f, static_cast<float>(std::max(start.z, goal_world.z)), start_idx);
+  arena_.pushOpen(static_cast<float>(std::hypot(gx - sx, gy - sy)), start_idx);
 
   constexpr int kDxs[8] = {1, -1, 0, 0, 1, 1, -1, -1};
   constexpr int kDys[8] = {0, 0, 1, -1, 1, -1, 1, -1};
@@ -198,29 +186,28 @@ bool LazyThetaStarPlanner::makePlanWithHeight(
   };
 
   bool reached = false;
-  while (!open.empty()) {
-    const auto cur = open.top();
-    open.pop();
-    if (closed[static_cast<size_t>(cur.idx)]) {
+  while (!arena_.empty()) {
+    const auto cur = arena_.popOpen();
+    if (arena_.isClosed(cur.idx)) {
       continue;
     }
 
     const int cx = cur.idx % w;
     const int cy = cur.idx / w;
-    const int p_cur = parent[static_cast<size_t>(cur.idx)];
+    const int p_cur = arena_.getParent(cur.idx);
     // Nash et al. Lazy Theta* SetVertex: verify multi-cell parent shortcut only on pop
     if (cur.idx != start_idx && p_cur >= 0) {
       const int px = p_cur % w;
       const int py = p_cur / w;
       if (std::abs(px - cx) > 1 || std::abs(py - cy) > 1) {
-        const auto pt_p = cellPoint(p_cur, node_z[static_cast<size_t>(p_cur)]);
-        const auto pt_c = cellPoint(cur.idx, node_z[static_cast<size_t>(cur.idx)]);
+        const auto pt_p = cellPoint(p_cur, arena_.getZ(p_cur));
+        const auto pt_c = cellPoint(cur.idx, arena_.getZ(cur.idx));
         if (!PathSmoother::lineOfSightFree3D(
             g, height_map, pt_p, pt_c, config_.los_cost_threshold, config_))
         {
-          double best_g = std::numeric_limits<double>::infinity();
+          float best_g = std::numeric_limits<float>::infinity();
           int best_b = -1;
-          double best_bz = node_z[static_cast<size_t>(cur.idx)];
+          float best_bz = arena_.getZ(cur.idx);
           for (int k = 0; k < 8; ++k) {
             const int bx = cx + kDxs[k];
             const int by = cy + kDys[k];
@@ -228,29 +215,27 @@ bool LazyThetaStarPlanner::makePlanWithHeight(
               continue;
             }
             const int b_idx = by * w + bx;
-            if (!closed[static_cast<size_t>(b_idx)]) {
+            if (!arena_.isClosed(b_idx)) {
               continue;
             }
             double step_c = 0.0, cand_z = best_bz;
             if (evaluateLazyStep(
                 cx, cy, w, sx, sy, cell_cost(bx, by), started_in_lethal,
-                node_z[static_cast<size_t>(b_idx)], kStepCosts[k], goal_world.z,
+                arena_.getZ(b_idx), kStepCosts[k], goal_world.z,
                 g, height_map, config_, step_c, cand_z))
             {
-              const double cand_g = g_score[static_cast<size_t>(b_idx)] + step_c;
+              const float cand_g = arena_.getG(b_idx) + static_cast<float>(step_c);
               if (cand_g < best_g) {
                 best_g = cand_g;
                 best_b = b_idx;
-                best_bz = cand_z;
+                best_bz = static_cast<float>(cand_z);
               }
             }
           }
           if (best_b < 0) {
             continue;
           }
-          g_score[static_cast<size_t>(cur.idx)] = best_g;
-          parent[static_cast<size_t>(cur.idx)] = best_b;
-          node_z[static_cast<size_t>(cur.idx)] = best_bz;
+          arena_.setNode(cur.idx, best_g, best_bz, best_b);
         }
       }
     }
@@ -259,11 +244,12 @@ bool LazyThetaStarPlanner::makePlanWithHeight(
       reached = true;
       break;
     }
-    closed[static_cast<size_t>(cur.idx)] = true;
+    arena_.setClosed(cur.idx);
 
     const int8_t cur_c = cell_cost(cx, cy);
-    const double cur_z = node_z[static_cast<size_t>(cur.idx)];
-    const int gp = parent[static_cast<size_t>(cur.idx)];
+    const double cur_z = arena_.getZ(cur.idx);
+    const float cur_g = arena_.getG(cur.idx);
+    const int gp = arena_.getParent(cur.idx);
 
     for (int k = 0; k < 8; ++k) {
       const int nx = cx + kDxs[k];
@@ -272,7 +258,7 @@ bool LazyThetaStarPlanner::makePlanWithHeight(
         continue;
       }
       const int n_idx = ny * w + nx;
-      if (closed[static_cast<size_t>(n_idx)]) {
+      if (arena_.isClosed(n_idx)) {
         continue;
       }
 
@@ -287,10 +273,10 @@ bool LazyThetaStarPlanner::makePlanWithHeight(
 
       // Path 2: optimistic straight any-angle jump from cur's parent in clean low-cost zones
       int cand_parent = cur.idx;
-      double tentative = g_score[static_cast<size_t>(cur.idx)] + step_c;
+      float tentative = cur_g + static_cast<float>(step_c);
       const int8_t nc = cell_cost(nx, ny);
       if (gp >= 0 && gp != cur.idx && cur_c < config_.los_cost_threshold &&
-          nc < config_.los_cost_threshold && std::abs(nz - node_z[static_cast<size_t>(gp)]) < 0.35)
+          nc < config_.los_cost_threshold && std::abs(nz - arena_.getZ(gp)) < 0.35)
       {
         const double gpx = static_cast<double>(gp % w);
         const double gpy = static_cast<double>(gp / w);
@@ -298,18 +284,17 @@ bool LazyThetaStarPlanner::makePlanWithHeight(
         const double excess = std::max(0.0, static_cast<double>(nc) - 20.0) / 80.0;
         const double chord_cost = chord * (1.0 + 0.5 * config_.esdf_weight * std::max<int8_t>(0, nc) +
           0.5 * config_.esdf_quad_weight * excess * excess);
-        const double path2_g = g_score[static_cast<size_t>(gp)] + chord_cost;
+        const float path2_g = arena_.getG(gp) + static_cast<float>(chord_cost);
         if (path2_g < tentative) {
           tentative = path2_g;
           cand_parent = gp;
         }
       }
 
-      if (tentative < g_score[static_cast<size_t>(n_idx)]) {
-        g_score[static_cast<size_t>(n_idx)] = tentative;
-        node_z[static_cast<size_t>(n_idx)] = nz;
-        parent[static_cast<size_t>(n_idx)] = cand_parent;
-        open.push({tentative + std::hypot(gx - nx, gy - ny), n_idx});
+      if (tentative < arena_.getG(n_idx)) {
+        arena_.setNode(n_idx, tentative, static_cast<float>(nz), cand_parent);
+        arena_.pushOpen(
+          tentative + static_cast<float>(std::hypot(gx - nx, gy - ny)), n_idx);
       }
     }
   }
@@ -319,9 +304,9 @@ bool LazyThetaStarPlanner::makePlanWithHeight(
   }
 
   std::vector<geometry_msgs::msg::Point> raw;
-  for (int idx = goal_idx; idx != -1; idx = parent[static_cast<size_t>(idx)]) {
-    raw.push_back(cellPoint(idx, node_z[static_cast<size_t>(idx)]));
-    if (idx == start_idx || parent[static_cast<size_t>(idx)] == idx) {
+  for (int idx = goal_idx; idx != -1; idx = arena_.getParent(idx)) {
+    raw.push_back(cellPoint(idx, arena_.getZ(idx)));
+    if (idx == start_idx || arena_.getParent(idx) == idx) {
       break;
     }
   }

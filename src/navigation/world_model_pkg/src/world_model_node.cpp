@@ -52,7 +52,8 @@ public:
       std::bind(&WorldModelNode::objects_callback, this, std::placeholders::_1));
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
-      this->get_parameter("pose_topic").as_string(), 10, [this](const nav_msgs::msg::Odometry & msg) {
+      this->get_parameter("pose_topic").as_string(), rclcpp::SensorDataQoS(),
+      [this](const nav_msgs::msg::Odometry & msg) {
         drone_x_ = msg.pose.pose.position.x;
         drone_y_ = msg.pose.pose.position.y;
         drone_yaw_ = tf2::getYaw(msg.pose.pose.orientation);

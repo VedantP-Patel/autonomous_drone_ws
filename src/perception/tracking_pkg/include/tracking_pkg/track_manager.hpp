@@ -50,7 +50,21 @@ public:
   size_t activeCount() const {return tracks_.size();}
 
 private:
+  void hungarianAssignFlat(size_t n, size_t m, std::vector<int> & ans_out);
+
   std::vector<TrackKF> tracks_;
+  std::vector<double> cost_flat_;
+  std::vector<double> a_flat_;
+  std::vector<double> u_buf_;
+  std::vector<double> v_buf_;
+  std::vector<int> p_buf_;
+  std::vector<int> way_buf_;
+  std::vector<double> minv_buf_;
+  std::vector<uint8_t> used_buf_;
+  std::vector<int> assign_buf_;
+  std::vector<double> det_cx_buf_;
+  std::vector<double> det_cy_buf_;
+  std::vector<double> det_gate_buf_;
   int32_t next_track_id_ = 1;
 };
 

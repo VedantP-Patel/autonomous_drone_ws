@@ -216,7 +216,8 @@ void LogOddsGrid::buildGridAndMarkers(
   const builtin_interfaces::msg::Time & stamp,
   nav_msgs::msg::OccupancyGrid & occ,
   visualization_msgs::msg::Marker & mk,
-  drone_interfaces::msg::HeightMapGrid * height_map_out)
+  drone_interfaces::msg::HeightMapGrid * height_map_out,
+  bool build_markers)
 {
   ensureSize(cfg.grid_size);
   const double res = std::max(0.05, cfg.resolution);
@@ -226,9 +227,10 @@ void LogOddsGrid::buildGridAndMarkers(
   double origin_x = 0.0, origin_y = 0.0;
   computeOrigin(cfg, drone_x, drone_y, has_odom, origin_x, origin_y);
 
-  cv::Mat free_mask(grid_size_, grid_size_, CV_8UC1, cv::Scalar(255));
+  free_mask_buf_.create(grid_size_, grid_size_, CV_8UC1);
+  free_mask_buf_.setTo(cv::Scalar(255));
   for (int y = 0; y < grid_size_; ++y) {
-    uchar * row = free_mask.ptr<uchar>(y);
+    uchar * row = free_mask_buf_.ptr<uchar>(y);
     for (int x = 0; x < grid_size_; ++x) {
       if (log_odds_[static_cast<size_t>(y * grid_size_ + x)] >= cfg.log_odds_thresh) {
         row[x] = 0;
@@ -248,7 +250,7 @@ void LogOddsGrid::buildGridAndMarkers(
         if (gx < 0 || gx >= grid_size_ || gy < 0 || gy >= grid_size_) {
           return;
         }
-        free_mask.at<uchar>(gy, gx) = 0;
+        free_mask_buf_.at<uchar>(gy, gx) = 0;
         if (is_static && !has_scan_) {
           const size_t idx = static_cast<size_t>(gy * grid_size_ + gx);
           log_odds_[idx] = std::min(
@@ -263,8 +265,7 @@ void LogOddsGrid::buildGridAndMarkers(
     }
   }
 
-  cv::Mat dist_px;
-  cv::distanceTransform(free_mask, dist_px, cv::DIST_L2, 5);
+  cv::distanceTransform(free_mask_buf_, dist_px_buf_, cv::DIST_L2, 5);
 
   occ.header.stamp = stamp;
   occ.header.frame_id = "odom";
@@ -276,22 +277,24 @@ void LogOddsGrid::buildGridAndMarkers(
   occ.info.origin.orientation.w = 1.0;
   occ.data.resize(static_cast<size_t>(grid_size_ * grid_size_));
 
-  mk.header = occ.header;
-  mk.ns = "occupancy_esdf";
-  mk.id = 0;
-  mk.type = visualization_msgs::msg::Marker::CUBE_LIST;
-  mk.action = visualization_msgs::msg::Marker::ADD;
-  mk.scale.x = res * 0.88;
-  mk.scale.y = res * 0.88;
-  mk.scale.z = 0.22;
-  mk.pose.orientation.w = 1.0;
-  mk.points.clear();
-  mk.colors.clear();
+  if (build_markers) {
+    mk.header = occ.header;
+    mk.ns = "occupancy_esdf";
+    mk.id = 0;
+    mk.type = visualization_msgs::msg::Marker::CUBE_LIST;
+    mk.action = visualization_msgs::msg::Marker::ADD;
+    mk.scale.x = res * 0.88;
+    mk.scale.y = res * 0.88;
+    mk.scale.z = 0.22;
+    mk.pose.orientation.w = 1.0;
+    mk.points.clear();
+    mk.colors.clear();
+  }
 
   const double infl_span = std::max(0.05, infl_r - robot_r);
   for (int y = 0; y < grid_size_; ++y) {
-    const float * drow = dist_px.ptr<float>(y);
-    const uchar * frow = free_mask.ptr<uchar>(y);
+    const float * drow = dist_px_buf_.ptr<float>(y);
+    const uchar * frow = free_mask_buf_.ptr<uchar>(y);
     for (int x = 0; x < grid_size_; ++x) {
       const double d_m = static_cast<double>(drow[x]) * res;
       int8_t cost = 0;
@@ -306,7 +309,7 @@ void LogOddsGrid::buildGridAndMarkers(
       }
       occ.data[static_cast<size_t>(y * grid_size_ + x)] = cost;
 
-      if (frow[x] == 0 || cost >= 50) {
+      if (build_markers && (frow[x] == 0 || cost >= 50)) {
         const auto wp = drone_common::gridToWorld(occ.info, x, y);
         geometry_msgs::msg::Point pt;
         pt.x = wp.first;
@@ -332,23 +335,25 @@ void LogOddsGrid::buildGridAndMarkers(
     height_map_out->info = occ.info;
     height_map_out->terrain_z = terrain_z_;
     // Dilate active obstacle top_z across the quadratic repulsion collar (~0.75*infl_r) so the planner can ramp up cleanly before hitting wall-grazing penalties
-    cv::Mat top_mat(grid_size_, grid_size_, CV_32F);
+    top_mat_buf_.create(grid_size_, grid_size_, CV_32F);
     for (int y = 0; y < grid_size_; ++y) {
-      const uchar * frow = free_mask.ptr<uchar>(y);
-      float * trow = top_mat.ptr<float>(y);
+      const uchar * frow = free_mask_buf_.ptr<uchar>(y);
+      float * trow = top_mat_buf_.ptr<float>(y);
       for (int x = 0; x < grid_size_; ++x) {
         const size_t idx = static_cast<size_t>(y * grid_size_ + x);
         trow[x] = (frow[x] == 0) ? obstacle_top_z_[idx] : 0.0f;
       }
     }
     const int rad_px = std::max(1, static_cast<int>(std::ceil((infl_r * 0.75) / res)));
-    cv::Mat kernel = cv::getStructuringElement(
-      cv::MORPH_ELLIPSE, cv::Size(2 * rad_px + 1, 2 * rad_px + 1));
-    cv::Mat top_dilated;
-    cv::dilate(top_mat, top_dilated, kernel);
+    if (rad_px != cached_rad_px_ || dilate_kernel_.empty()) {
+      dilate_kernel_ = cv::getStructuringElement(
+        cv::MORPH_ELLIPSE, cv::Size(2 * rad_px + 1, 2 * rad_px + 1));
+      cached_rad_px_ = rad_px;
+    }
+    cv::dilate(top_mat_buf_, top_dilated_buf_, dilate_kernel_);
     height_map_out->obstacle_top_z.assign(
-      top_dilated.ptr<float>(),
-      top_dilated.ptr<float>() + static_cast<size_t>(grid_size_ * grid_size_));
+      top_dilated_buf_.ptr<float>(),
+      top_dilated_buf_.ptr<float>() + static_cast<size_t>(grid_size_ * grid_size_));
   }
 }
 

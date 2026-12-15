@@ -29,20 +29,19 @@ void GazeboColorDetector::detect(
   if (bgr.empty()) {
     return;
   }
-  cv::Mat hsv;
-  cv::cvtColor(bgr, hsv, cv::COLOR_BGR2HSV);
+  cv::cvtColor(bgr, hsv_buf_, cv::COLOR_BGR2HSV);
 
   detectColorContours(
-    hsv, "person", cv::Scalar(16, 110, 90), cv::Scalar(34, 255, 255), ctx, 0.90f, stamp, out);
+    hsv_buf_, "person", cv::Scalar(16, 110, 90), cv::Scalar(34, 255, 255), ctx, 0.90f, stamp, out);
   detectColorContours(
-    hsv, "pillar", cv::Scalar(0, 120, 80), cv::Scalar(10, 255, 255), ctx, 0.85f, stamp, out);
+    hsv_buf_, "pillar", cv::Scalar(0, 120, 80), cv::Scalar(10, 255, 255), ctx, 0.85f, stamp, out);
   detectColorContours(
-    hsv, "pillar", cv::Scalar(95, 110, 80), cv::Scalar(125, 255, 255), ctx, 0.85f, stamp, out);
+    hsv_buf_, "pillar", cv::Scalar(95, 110, 80), cv::Scalar(125, 255, 255), ctx, 0.85f, stamp, out);
   detectColorContours(
-    hsv, "pillar", cv::Scalar(40, 90, 70), cv::Scalar(82, 255, 255), ctx, 0.85f, stamp, out);
+    hsv_buf_, "pillar", cv::Scalar(40, 90, 70), cv::Scalar(82, 255, 255), ctx, 0.85f, stamp, out);
 
   if (ctx.detect_walls) {
-    detectCadWalls(hsv, ctx.horizon_y, stamp, out);
+    detectCadWalls(hsv_buf_, ctx.horizon_y, stamp, out);
   }
 }
 
@@ -56,13 +55,12 @@ void GazeboColorDetector::detectColorContours(
   const builtin_interfaces::msg::Time & stamp,
   drone_interfaces::msg::Detections & out)
 {
-  cv::Mat mask;
-  cv::inRange(hsv, lower, upper, mask);
-  cv::erode(mask, mask, cv::Mat(), cv::Point(-1, -1), 1);
-  cv::dilate(mask, mask, cv::Mat(), cv::Point(-1, -1), 2);
+  cv::inRange(hsv, lower, upper, mask_buf_);
+  cv::erode(mask_buf_, mask_buf_, cv::Mat(), cv::Point(-1, -1), 1);
+  cv::dilate(mask_buf_, mask_buf_, cv::Mat(), cv::Point(-1, -1), 2);
 
   std::vector<std::vector<cv::Point>> contours;
-  cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+  cv::findContours(mask_buf_, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
   for (const auto & contour : contours) {
     if (cv::contourArea(contour) < ctx.min_contour_area) {
       continue;
@@ -81,22 +79,21 @@ void GazeboColorDetector::detectCadWalls(
   const builtin_interfaces::msg::Time & stamp,
   drone_interfaces::msg::Detections & out)
 {
-  // Segment shaded & sunlit Part2.STL walls (S>=2, V<=212 excludes sky; notch sunlit floor).
-  cv::Mat mask, sky_mask, floor_notch;
-  cv::inRange(hsv, cv::Scalar(0, 2, 24), cv::Scalar(180, 78, 212), mask);
-  cv::inRange(hsv, cv::Scalar(0, 0, 214), cv::Scalar(180, 3, 255), sky_mask);
-  mask.setTo(0, sky_mask);
-  if (horizon_y + 10 < mask.rows) {
+  // Segment shaded & sunlit Part2.STL / arena7575.STL walls (S>=2, V<=212 excludes sky; notch sunlit floor).
+  cv::inRange(hsv, cv::Scalar(0, 2, 24), cv::Scalar(180, 78, 212), mask_buf_);
+  cv::inRange(hsv, cv::Scalar(0, 0, 214), cv::Scalar(180, 3, 255), sky_mask_buf_);
+  mask_buf_.setTo(0, sky_mask_buf_);
+  if (horizon_y + 10 < mask_buf_.rows) {
     cv::Mat lower = hsv(cv::Rect(0, horizon_y + 10, hsv.cols, hsv.rows - (horizon_y + 10)));
-    cv::inRange(lower, cv::Scalar(0, 0, 154), cv::Scalar(180, 36, 174), floor_notch);
-    cv::Mat mask_lower = mask(
-      cv::Rect(0, horizon_y + 10, mask.cols, mask.rows - (horizon_y + 10)));
-    mask_lower.setTo(0, floor_notch);
+    cv::inRange(lower, cv::Scalar(0, 0, 154), cv::Scalar(180, 36, 174), floor_notch_buf_);
+    cv::Mat mask_lower = mask_buf_(
+      cv::Rect(0, horizon_y + 10, mask_buf_.cols, mask_buf_.rows - (horizon_y + 10)));
+    mask_lower.setTo(0, floor_notch_buf_);
   }
-  cv::morphologyEx(mask, mask, cv::MORPH_CLOSE, cv::Mat(), cv::Point(-1, -1), 2);
+  cv::morphologyEx(mask_buf_, mask_buf_, cv::MORPH_CLOSE, cv::Mat(), cv::Point(-1, -1), 2);
 
   std::vector<std::vector<cv::Point>> contours;
-  cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+  cv::findContours(mask_buf_, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
 
   for (const auto & contour : contours) {
     if (cv::contourArea(contour) < 1800.0) {
@@ -113,7 +110,7 @@ void GazeboColorDetector::detectCadWalls(
       if (w < 18) {
         continue;
       }
-      cv::Mat col_roi = mask(cv::Rect(sx, box.y, w, box.height));
+      cv::Mat col_roi = mask_buf_(cv::Rect(sx, box.y, w, box.height));
       std::vector<std::vector<cv::Point>> slice_contours;
       cv::findContours(col_roi, slice_contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
       for (const auto & sc : slice_contours) {

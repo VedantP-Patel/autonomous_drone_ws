@@ -8,17 +8,18 @@ See [ARCHITECTURE.md](file:///home/vedan/autonomous_drone_ws/ARCHITECTURE.md) fo
 
 ```text
 autonomous_drone_ws/
-├── .github/workflows/ci.yml        # Automated CI: lint -> colcon build -> colcon test -> 29-check sim
+├── .github/workflows/ci.yml        # Automated CI: lint -> colcon build -> colcon test -> 31-check sim
 ├── .clang-format                   # ROS 2 C++ formatting rules (2-space, 100-col)
 ├── .pre-commit-config.yaml         # Git pre-commit formatting & YAML/XML checks
-├── colcon.defaults                 # --symlink-install, compile_commands.json, -Wall -Wextra -Wpedantic
+├── colcon.defaults                 # -DCMAKE_BUILD_TYPE=Release, --symlink-install, compile_commands.json, -Wall -Wextra -Wpedantic
 ├── ARCHITECTURE.md                 # REP-103/105 frames, QoS contract & hardware safety hierarchy
 ├── CONTRIBUTING.md                 # Plugin authoring guide & PR verification checklist
 ├── docs/adr/                       # Architecture Decision Records (001–003)
+├── docs/book/                      # 60-Hour (5-Day x 12h) Master Engineering Book (Ch 1–22 + Labs & Quizzes)
 ├── README.md                       # Workspace overview, build, test & run guide
-├── TEACHING_GUIDE.md               # Step-by-step code walkthrough & robotics math guide
+├── TEACHING_GUIDE.md               # Quick-reference code walkthrough & reading order
 ├── AI_TUTOR_PROMPT.md              # Line-by-line AI mentor prompt
-├── run_full_sim_test.py            # 29-check end-to-end simulation & HAL verification suite (Tests 1a–12c)
+├── run_full_sim_test.py            # 31-check end-to-end simulation & HAL verification suite (Tests 1a–13b)
 ├── firmware/
 │   └── esp32_microros/             # ESP32 LED, buzzer watchdog & PWM servo node
 └── src/
@@ -47,8 +48,8 @@ autonomous_drone_ws/
 | **`tracking_pkg`** | Pure-C++ `TrackManager` (`cv::KalmanFilter` + Hungarian matching), composable `TrackerNode` & `CollisionPredictor`. | `tracker_node`, `collision_predictor` (components), GTest: `test_tracker` | [README](file:///home/vedan/autonomous_drone_ws/src/perception/tracking_pkg/README.md) |
 | **`navigation_pkg`** | Composable `DistanceFusionNode` (`drone_common` IPM), `StateEstimator` (3D `/local_pose`), `LocalMapBuilder`, `path_executor`. | `distance_fusion_node`, `state_estimator`, `local_map_builder` (components), `path_executor` | [README](file:///home/vedan/autonomous_drone_ws/src/navigation/navigation_pkg/README.md) |
 | **`world_model_pkg`** | Pure-C++ `LogOddsGrid` raycaster + `cv::distanceTransform` ESDF + 3-tier RViz markers, composable `OccupancyManager` & `WorldModelNode`. | `occupancy_manager`, `world_model_node` (components), GTest: `test_log_odds_grid` | [README](file:///home/vedan/autonomous_drone_ws/src/navigation/world_model_pkg/README.md) |
-| **`planning_pkg`** | `pluginlib` `IGlobalPlanner` (`EsdfAStarPlanner`), `PathSmoother` (LoS + cubic B-spline), composable `PathPlannerNode` & `BehaviorManager`, `avoidance_planner`. | `path_planner`, `behavior_manager` (components), `avoidance_planner`, GTest: `test_planner` | [README](file:///home/vedan/autonomous_drone_ws/src/planning/planning_pkg/README.md) |
-| **`isdc_autonomy`** (`mission_pkg`) | Pure-C++ `SafetyBubble`, `PursuitController`, `FailsafeMonitor`, composable `MissionControllerNode` (`LifecycleNode`, parameter validation, `/diagnostics`), `mock_drone`, `twist_relay`, `moving_obstacle`, `mars_arena.sdf` + `arena7575.STL` (`arena7575_mission.yaml`). | `mission_controller` (component), `mock_drone`, `twist_relay`, `moving_obstacle`, GTest: `test_mission_core` | [README](file:///home/vedan/autonomous_drone_ws/src/control/mission_pkg/README.md) |
+| **`planning_pkg`** | `pluginlib` `IGlobalPlanner` (`LazyThetaStarPlanner`, `EsdfAStarPlanner`), `O(1)` `PlannerSearchArena`, `PathSmoother` (LoS + `elasticRelax` + cubic B-spline), composable `PathPlannerNode` & `BehaviorManager`, `avoidance_planner`. | `path_planner`, `behavior_manager` (components), `avoidance_planner`, GTest: `test_planner` | [README](file:///home/vedan/autonomous_drone_ws/src/planning/planning_pkg/README.md) |
+| **`isdc_autonomy`** (`mission_pkg`) | Pure-C++ `SafetyBubble`, `PursuitController`, `TerrainFollower`, `FailsafeMonitor`, composable `MissionControllerNode` (`LifecycleNode`, parameter validation, `/diagnostics`), `mock_drone`, `twist_relay`, `moving_obstacle`, `mars_arena.sdf` + `arena7575.STL` + `arena7575_hills.obj` (`arena7575_mission.yaml`). | `mission_controller` (component), `mock_drone`, `twist_relay`, `moving_obstacle`, GTest: `test_mission_core` | [README](file:///home/vedan/autonomous_drone_ws/src/control/mission_pkg/README.md) |
 | **`autopilot_bridge_pkg`** | Dual Pixhawk 6C Mini HALs (`px4_offboard_bridge`, `ardupilot_mavros_bridge`) with `/diagnostics` link & command-staleness telemetry. | `px4_offboard_bridge`, `ardupilot_mavros_bridge` | [README](file:///home/vedan/autonomous_drone_ws/src/hardware/autopilot_bridge_pkg/README.md) |
 | **`launch_pkg`** | Top-level Gazebo, Pi 4B Composable (`pi4b_composable.launch.py`), PX4, ArduPilot, and mock simulation launches + `drone_map.rviz`. | — | [README](file:///home/vedan/autonomous_drone_ws/src/bringup/launch_pkg/README.md) |
 | **`system_tests`** | Integration scenario executables (`mission_test`, `obstacle_test`, `battery_test`, `failsafe_test`). | 4 scenario binaries | [README](file:///home/vedan/autonomous_drone_ws/src/tests/system_tests/README.md) |
@@ -85,7 +86,7 @@ ros2 launch launch_pkg px4_autonomy.launch.py model_path:=/path/to/yolo11n.onnx 
 ros2 launch launch_pkg ardupilot_autonomy.launch.py model_path:=/path/to/yolo11n.onnx
 ```
 
-### End-to-End Integration Suite (`Tests 1a–12c`) & Runtime Diagnostics
+### End-to-End Integration Suite (`Tests 1a–13b`) & Runtime Diagnostics
 ```bash
 python3 ~/autonomous_drone_ws/run_full_sim_test.py
 ros2 topic echo /diagnostics

@@ -148,6 +148,20 @@ public:
 
 private:
   void image_callback(const sensor_msgs::msg::Image::SharedPtr msg) {
+    const rclcpp::Time stamp = (msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0)
+      ? this->now()
+      : rclcpp::Time(msg->header.stamp);
+
+    // Rate-gate BEFORE cv::resize / cv_bridge to avoid wasting CPU on dropped frames
+    if (!prev_pyr_.empty()) {
+      const double dt_raw = (stamp - last_stamp_).seconds();
+      const double max_fps = this->get_parameter("flow_fps").as_double();
+      const double min_dt = (max_fps > 0.0) ? (1.0 / max_fps) : 0.015;
+      if (dt_raw >= 0.0 && dt_raw < min_dt * 0.92) {
+        return;
+      }
+    }
+
     cv_bridge::CvImageConstPtr cv_ptr;
     try {
       cv_ptr = cv_bridge::toCvShare(msg, "mono8");
@@ -160,55 +174,49 @@ private:
       }
     }
 
-    cv::Mat gray;
     if (cv_ptr->image.cols != 320 || cv_ptr->image.rows != 240) {
-      cv::resize(cv_ptr->image, gray, cv::Size(320, 240), 0, 0, cv::INTER_AREA);
+      cv::resize(cv_ptr->image, curr_gray_buf_, cv::Size(320, 240), 0, 0, cv::INTER_AREA);
     } else {
-      gray = cv_ptr->image;
+      cv_ptr->image.copyTo(curr_gray_buf_);
     }
 
-    const rclcpp::Time stamp = (msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0)
-      ? this->now()
-      : rclcpp::Time(msg->header.stamp);
+    static const cv::Size kFlowWin(15, 15);
+    constexpr int kMaxLevel = 2;
 
-    if (prev_gray_.empty()) {
-      prev_gray_ = gray.clone();
+    if (prev_pyr_.empty()) {
+      cv::buildOpticalFlowPyramid(curr_gray_buf_, prev_pyr_, kFlowWin, kMaxLevel, true);
+      std::swap(prev_gray_buf_, curr_gray_buf_);
       last_stamp_ = stamp;
       return;
     }
 
     const double dt = (stamp - last_stamp_).seconds();
-    const double max_fps = this->get_parameter("flow_fps").as_double();
-    const double min_dt = (max_fps > 0.0) ? (1.0 / max_fps) : 0.015;
-    if (dt >= 0.0 && dt < min_dt * 0.92) {
-      return;
-    }
     if (dt < 0.0) {
+      cv::buildOpticalFlowPyramid(curr_gray_buf_, prev_pyr_, kFlowWin, kMaxLevel, true);
+      std::swap(prev_gray_buf_, curr_gray_buf_);
       last_stamp_ = stamp;
-      prev_gray_ = gray.clone();
       return;
     }
 
     const cv::Rect center_rect(80, 60, 160, 120);
-    const cv::Mat center_crop = gray(center_rect);
+    const cv::Mat center_crop = curr_gray_buf_(center_rect);
     const cv::Mat top_band = center_crop(cv::Rect(0, 0, 160, 50));
     const cv::Mat bot_band = center_crop(cv::Rect(0, 70, 160, 50));
     cv::Scalar c_mean, c_std, t_mean, t_std, b_mean, b_std;
     cv::meanStdDev(center_crop, c_mean, c_std);
     cv::meanStdDev(top_band, t_mean, t_std);
     cv::meanStdDev(bot_band, b_mean, b_std);
-    cv::Mat lap;
     cv::Scalar lap_mean, lap_std;
-    cv::Laplacian(center_crop, lap, CV_32F);
-    cv::meanStdDev(lap, lap_mean, lap_std);
+    cv::Laplacian(center_crop, lap_buf_, CV_32F);
+    cv::meanStdDev(lap_buf_, lap_mean, lap_std);
     const double lap_var = lap_std[0] * lap_std[0];
 
     const int max_corners = std::clamp(static_cast<int>(this->get_parameter("max_corners").as_int()), 20, 220);
-    std::vector<cv::Point2f> prev_pts;
-    cv::goodFeaturesToTrack(prev_gray_, prev_pts, max_corners, 0.01, 10.0);
+    prev_pts_buf_.clear();
+    cv::goodFeaturesToTrack(prev_gray_buf_, prev_pts_buf_, max_corners, 0.01, 10.0);
 
     int center_pts = 0;
-    for (const auto & pt : prev_pts) {
+    for (const auto & pt : prev_pts_buf_) {
       if (center_rect.contains(cv::Point(static_cast<int>(pt.x), static_cast<int>(pt.y)))) {
         center_pts++;
       }
@@ -228,39 +236,42 @@ private:
     const double angle_min = -hfov * 0.5;
     const double angle_inc = hfov / static_cast<double>(num_rays);
 
-    if (prev_pts.size() < 8) {
-      drone_interfaces::msg::FlowStatus out;
-      out.left_ttc = 20.0f;
-      out.center_ttc = 20.0f;
-      out.right_ttc = 20.0f;
-      out.steer_bias = 0.0f;
-      out.center_distance_est = 12.0f;
-      out.obstacle_looming = false;
-      out.texture_dropout = texture_dropout;
-      out.stamp = stamp;
-      flow_pub_->publish(out);
+    if (prev_pts_buf_.size() < 8) {
+      auto out = std::make_unique<drone_interfaces::msg::FlowStatus>();
+      out->left_ttc = 20.0f;
+      out->center_ttc = 20.0f;
+      out->right_ttc = 20.0f;
+      out->steer_bias = 0.0f;
+      out->center_distance_est = 12.0f;
+      out->obstacle_looming = false;
+      out->texture_dropout = texture_dropout;
+      out->stamp = stamp;
+      flow_pub_->publish(std::move(out));
 
-      drone_interfaces::msg::MonoScan scan;
-      scan.header.stamp = stamp;
-      scan.header.frame_id = "base_link";
-      scan.angle_min = static_cast<float>(angle_min);
-      scan.angle_increment = static_cast<float>(angle_inc);
-      scan.range_max = static_cast<float>(max_range);
-      scan.ranges.assign(static_cast<size_t>(num_rays), static_cast<float>(max_range));
-      scan.valid.assign(static_cast<size_t>(num_rays), false);
-      scan_pub_->publish(scan);
+      auto scan = std::make_unique<drone_interfaces::msg::MonoScan>();
+      scan->header.stamp = stamp;
+      scan->header.frame_id = "base_link";
+      scan->angle_min = static_cast<float>(angle_min);
+      scan->angle_increment = static_cast<float>(angle_inc);
+      scan->range_max = static_cast<float>(max_range);
+      scan->ranges.assign(static_cast<size_t>(num_rays), static_cast<float>(max_range));
+      scan->valid.assign(static_cast<size_t>(num_rays), false);
+      scan_pub_->publish(std::move(scan));
 
-      prev_gray_ = gray.clone();
+      cv::buildOpticalFlowPyramid(curr_gray_buf_, prev_pyr_, kFlowWin, kMaxLevel, true);
+      std::swap(prev_gray_buf_, curr_gray_buf_);
       last_stamp_ = stamp;
       return;
     }
 
-    std::vector<cv::Point2f> next_pts;
-    std::vector<uchar> status;
-    std::vector<float> err;
+    // Build next pyramid once & reuse prev_pyr_ from prior frame (zero-alloc swap)
+    cv::buildOpticalFlowPyramid(curr_gray_buf_, next_pyr_, kFlowWin, kMaxLevel, true);
+    next_pts_buf_.clear();
+    status_buf_.clear();
+    err_buf_.clear();
     cv::calcOpticalFlowPyrLK(
-      prev_gray_, gray, prev_pts, next_pts, status, err,
-      cv::Size(19, 19), 3);
+      prev_pyr_, next_pyr_, prev_pts_buf_, next_pts_buf_, status_buf_, err_buf_,
+      kFlowWin, kMaxLevel);
 
     const bool has_cam = cam_model_.initialized() && cam_model_.fx() > 1.0;
     const double fx = has_cam ? cam_model_.fx() : (320.0 / (2.0 * std::tan(hfov * 0.5)));
@@ -282,60 +293,66 @@ private:
       ? std::clamp(cy - fy * (v_up_ / v_fwd_), 40.0, 200.0)
       : cy;
 
-    std::vector<std::vector<double>> bin_divs(static_cast<size_t>(num_rays));
-
-    std::vector<double> left_div, center_div, right_div;
-    std::vector<double> left_mag, right_mag;
-    std::vector<double> ground_divs, ground_expected_divs;
+    bin_divs_buf_.resize(static_cast<size_t>(num_rays));
+    for (auto & b : bin_divs_buf_) {
+      b.clear();
+    }
+    left_div_.clear();
+    center_div_.clear();
+    right_div_.clear();
+    left_mag_.clear();
+    right_mag_.clear();
+    ground_divs_.clear();
+    ground_expected_divs_.clear();
     const double active_agl = std::max(0.5, has_agl_ ? agl_m_ : (has_odom_pos_ ? prev_oz_ : 2.0));
 
-    for (size_t i = 0; i < prev_pts.size(); ++i) {
-      if (!status[i] || err[i] > 16.0f) {
+    for (size_t i = 0; i < prev_pts_buf_.size(); ++i) {
+      if (!status_buf_[i] || err_buf_[i] > 16.0f) {
         continue;
       }
-      const double xp = prev_pts[i].x - cx;
-      const double yp = prev_pts[i].y - cy;
+      const double xp = prev_pts_buf_[i].x - cx;
+      const double yp = prev_pts_buf_[i].y - cy;
 
       // Exact pinhole 3-axis rotational optical flow
       const double u_rot = ((xp * yp / fx) * omega_x - (fx + (xp * xp) / fx) * omega_y + yp * omega_z) * dt;
       const double v_rot = ((fy + (yp * yp) / fy) * omega_x - (xp * yp / fy) * omega_y - xp * omega_z) * dt;
 
-      const double du = (next_pts[i].x - prev_pts[i].x) - u_rot;
-      const double dv = (next_pts[i].y - prev_pts[i].y) - v_rot;
+      const double du = (next_pts_buf_[i].x - prev_pts_buf_[i].x) - u_rot;
+      const double dv = (next_pts_buf_[i].y - prev_pts_buf_[i].y) - v_rot;
       const double mag = std::hypot(du, dv) / dt;
 
-      const double rx = prev_pts[i].x - foe_x;
-      const double ry = prev_pts[i].y - foe_y;
+      const double rx = prev_pts_buf_[i].x - foe_x;
+      const double ry = prev_pts_buf_[i].y - foe_y;
       const double r2 = rx * rx + ry * ry;
       if (r2 < 324.0) {  // ignore near-FOE singularity (< 18 px)
         continue;
       }
       const double div = (du * rx + dv * ry) / (r2 * dt);  // 1 / TTC (s^-1)
 
-      if (prev_pts[i].x < 106.0f) {
-        left_mag.push_back(mag);
-        if (div > 0.0) left_div.push_back(div);
-      } else if (prev_pts[i].x > 214.0f) {
-        right_mag.push_back(mag);
-        if (div > 0.0) right_div.push_back(div);
+      if (prev_pts_buf_[i].x < 106.0f) {
+        left_mag_.push_back(mag);
+        if (div > 0.0) left_div_.push_back(div);
+      } else if (prev_pts_buf_[i].x > 214.0f) {
+        right_mag_.push_back(mag);
+        if (div > 0.0) right_div_.push_back(div);
       } else {
-        if (div > 0.0) center_div.push_back(div);
+        if (div > 0.0) center_div_.push_back(div);
       }
 
       // Focus ray pseudo-scan on the obstacle horizon band (vertical rows 45..195)
-      if (prev_pts[i].y >= 45.0f && prev_pts[i].y <= 195.0f) {
-        const double azimuth = std::atan((cx - prev_pts[i].x) / fx);  // +left, -right
+      if (prev_pts_buf_[i].y >= 45.0f && prev_pts_buf_[i].y <= 195.0f) {
+        const double azimuth = std::atan((cx - prev_pts_buf_[i].x) / fx);  // +left, -right
         const int bin = static_cast<int>(std::floor((azimuth - angle_min) / angle_inc));
         if (bin >= 0 && bin < num_rays) {
-          bin_divs[static_cast<size_t>(bin)].push_back(div);
+          bin_divs_buf_[static_cast<size_t>(bin)].push_back(div);
         }
       }
       // Track lower-FOV ground strip [0.65H..0.92H] to anticipate rising hills ahead
-      if (prev_pts[i].y >= 156.0f && prev_pts[i].y <= 220.0f && yp > 8.0) {
-        ground_divs.push_back(div);
+      if (prev_pts_buf_[i].y >= 156.0f && prev_pts_buf_[i].y <= 220.0f && yp > 8.0) {
+        ground_divs_.push_back(div);
         const double expected_flat = (v_fwd_ > 0.25) ?
           (v_fwd_ * yp / (active_agl * fy)) : 0.0;
-        ground_expected_divs.push_back(expected_flat);
+        ground_expected_divs_.push_back(expected_flat);
       }
     }
 
@@ -345,12 +362,12 @@ private:
       return (d > 0.05) ? std::clamp(1.0 / d, 0.2, 20.0) : 20.0;
     };
 
-    const double l_ttc = div_to_ttc(left_div);
-    const double c_ttc = div_to_ttc(center_div);
-    const double r_ttc = div_to_ttc(right_div);
+    const double l_ttc = div_to_ttc(left_div_);
+    const double c_ttc = div_to_ttc(center_div_);
+    const double r_ttc = div_to_ttc(right_div_);
 
-    const double l_flow = median_of(left_mag, 0.0);
-    const double r_flow = median_of(right_mag, 0.0);
+    const double l_flow = median_of(left_mag_, 0.0);
+    const double r_flow = median_of(right_mag_, 0.0);
     const double flow_sum = l_flow + r_flow;
     const double steer_bias = (flow_sum > 8.0)
       ? std::clamp((r_flow - l_flow) / flow_sum, -1.0, 1.0)
@@ -365,41 +382,41 @@ private:
       ? std::clamp(v_fwd_ * c_ttc, 0.4, 12.0)
       : 12.0;
 
-    drone_interfaces::msg::FlowStatus out;
-    out.left_ttc = static_cast<float>(l_ttc);
-    out.center_ttc = static_cast<float>(c_ttc);
-    out.right_ttc = static_cast<float>(r_ttc);
-    out.steer_bias = static_cast<float>(steer_bias);
-    out.center_distance_est = static_cast<float>(dist_est);
-    out.obstacle_looming = looming;
-    out.texture_dropout = texture_dropout;
-    out.stamp = stamp;
-    flow_pub_->publish(out);
+    auto out = std::make_unique<drone_interfaces::msg::FlowStatus>();
+    out->left_ttc = static_cast<float>(l_ttc);
+    out->center_ttc = static_cast<float>(c_ttc);
+    out->right_ttc = static_cast<float>(r_ttc);
+    out->steer_bias = static_cast<float>(steer_bias);
+    out->center_distance_est = static_cast<float>(dist_est);
+    out->obstacle_looming = looming;
+    out->texture_dropout = texture_dropout;
+    out->stamp = stamp;
+    flow_pub_->publish(std::move(out));
 
     const auto front_slope = FrontFlowSlopeAnalyzer::analyze(
-      ground_divs, ground_expected_divs, forward_moving, attitude_steady);
-    geometry_msgs::msg::Vector3Stamped cue;
-    cue.header.stamp = stamp;
-    cue.header.frame_id = "base_link";
-    cue.vector.x = front_slope.ahead_pitch_rad;
-    cue.vector.y = front_slope.floor_ttc_s;
-    cue.vector.z = front_slope.confidence;
-    terrain_cue_pub_->publish(cue);
+      ground_divs_, ground_expected_divs_, forward_moving, attitude_steady);
+    auto cue = std::make_unique<geometry_msgs::msg::Vector3Stamped>();
+    cue->header.stamp = stamp;
+    cue->header.frame_id = "base_link";
+    cue->vector.x = front_slope.ahead_pitch_rad;
+    cue->vector.y = front_slope.floor_ttc_s;
+    cue->vector.z = front_slope.confidence;
+    terrain_cue_pub_->publish(std::move(cue));
 
     // Publish 24-ray motion-stereo scan requiring >=4 consistent corners & low IQR spread
-    drone_interfaces::msg::MonoScan scan;
-    scan.header.stamp = stamp;
-    scan.header.frame_id = "base_link";
-    scan.angle_min = static_cast<float>(angle_min);
-    scan.angle_increment = static_cast<float>(angle_inc);
-    scan.range_max = static_cast<float>(max_range);
-    scan.ranges.assign(static_cast<size_t>(num_rays), static_cast<float>(max_range));
-    scan.valid.assign(static_cast<size_t>(num_rays), false);
-    scan.terrain_pitch_rad = static_cast<float>(front_slope.ahead_pitch_rad);
+    auto scan = std::make_unique<drone_interfaces::msg::MonoScan>();
+    scan->header.stamp = stamp;
+    scan->header.frame_id = "base_link";
+    scan->angle_min = static_cast<float>(angle_min);
+    scan->angle_increment = static_cast<float>(angle_inc);
+    scan->range_max = static_cast<float>(max_range);
+    scan->ranges.assign(static_cast<size_t>(num_rays), static_cast<float>(max_range));
+    scan->valid.assign(static_cast<size_t>(num_rays), false);
+    scan->terrain_pitch_rad = static_cast<float>(front_slope.ahead_pitch_rad);
 
     if (v_fwd_ > 0.30 && attitude_steady) {
       for (int k = 0; k < num_rays; ++k) {
-        auto & bd = bin_divs[static_cast<size_t>(k)];
+        auto & bd = bin_divs_buf_[static_cast<size_t>(k)];
         if (bd.size() < 4) {
           continue;
         }
@@ -410,18 +427,19 @@ private:
         if ((q75 - q25) > (0.45 * std::abs(med_div) + 0.35)) {
           continue;  // High variance/aliasing in this column; skip noisy pseudo-range
         }
-        scan.valid[static_cast<size_t>(k)] = true;
+        scan->valid[static_cast<size_t>(k)] = true;
         if (med_div > 0.20) {
-          scan.ranges[static_cast<size_t>(k)] = static_cast<float>(
+          scan->ranges[static_cast<size_t>(k)] = static_cast<float>(
             std::clamp(v_fwd_ / med_div, 0.4, max_range));
         } else {
-          scan.ranges[static_cast<size_t>(k)] = static_cast<float>(max_range);
+          scan->ranges[static_cast<size_t>(k)] = static_cast<float>(max_range);
         }
       }
     }
-    scan_pub_->publish(scan);
+    scan_pub_->publish(std::move(scan));
 
-    prev_gray_ = gray.clone();
+    std::swap(prev_gray_buf_, curr_gray_buf_);
+    std::swap(prev_pyr_, next_pyr_);
     last_stamp_ = stamp;
   }
 
@@ -436,7 +454,19 @@ private:
   double agl_m_ = 2.0;
   bool has_agl_ = false;
 
-  cv::Mat prev_gray_;
+  cv::Mat prev_gray_buf_;
+  cv::Mat curr_gray_buf_;
+  cv::Mat lap_buf_;
+  std::vector<cv::Mat> prev_pyr_;
+  std::vector<cv::Mat> next_pyr_;
+  std::vector<cv::Point2f> prev_pts_buf_;
+  std::vector<cv::Point2f> next_pts_buf_;
+  std::vector<uchar> status_buf_;
+  std::vector<float> err_buf_;
+  std::vector<std::vector<double>> bin_divs_buf_;
+  std::vector<double> left_div_, center_div_, right_div_;
+  std::vector<double> left_mag_, right_mag_;
+  std::vector<double> ground_divs_, ground_expected_divs_;
   rclcpp::Time last_stamp_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_odom_stamp_{0, 0, RCL_ROS_TIME};
   double gyro_x_ = 0.0;

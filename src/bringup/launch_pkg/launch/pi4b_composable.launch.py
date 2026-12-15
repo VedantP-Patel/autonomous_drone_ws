@@ -12,6 +12,8 @@ def generate_launch_description():
     use_sim_time = LaunchConfiguration('use_sim_time')
     model_path = LaunchConfiguration('model_path')
     depth_model_path = LaunchConfiguration('depth_model_path')
+    front_image_topic = LaunchConfiguration('front_image_topic')
+    downward_image_topic = LaunchConfiguration('downward_image_topic')
 
     vision_cfg = os.path.join(
         get_package_share_directory('vision_pkg'), 'config', 'detector_pi4b.yaml')
@@ -24,6 +26,8 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('model_path', default_value=''),
         DeclareLaunchArgument('depth_model_path', default_value=''),
+        DeclareLaunchArgument('front_image_topic', default_value='/camera/front/image_raw'),
+        DeclareLaunchArgument('downward_image_topic', default_value='/camera/downward/image_raw'),
 
         # Zero-copy intra-process container for Raspberry Pi 4B vision & tracking pipeline
         ComposableNodeContainer(
@@ -42,6 +46,7 @@ def generate_launch_description():
                             'use_sim_time': use_sim_time,
                             'model_path': model_path,
                             'depth_model_path': depth_model_path,
+                            'image_topic': front_image_topic,
                         },
                     ],
                     extra_arguments=[{'use_intra_process_comms': True}],
@@ -50,14 +55,14 @@ def generate_launch_description():
                     package='vision_pkg',
                     plugin='vision_pkg::FrontFlowNode',
                     name='front_flow_node',
-                    parameters=[{'use_sim_time': use_sim_time}],
+                    parameters=[{'use_sim_time': use_sim_time, 'image_topic': front_image_topic}],
                     extra_arguments=[{'use_intra_process_comms': True}],
                 ),
                 ComposableNode(
                     package='vision_pkg',
                     plugin='vision_pkg::DownwardVisionNode',
                     name='downward_vision_node',
-                    parameters=[{'use_sim_time': use_sim_time}],
+                    parameters=[{'use_sim_time': use_sim_time, 'image_topic': downward_image_topic}],
                     extra_arguments=[{'use_intra_process_comms': True}],
                 ),
                 ComposableNode(

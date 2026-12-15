@@ -61,75 +61,100 @@ void TrackKF::update(double meas_x, double meas_y)
   vy = est.at<double>(3);
 }
 
-std::vector<int> TrackManager::hungarianAssign(const std::vector<std::vector<double>> & cost)
+void TrackManager::hungarianAssignFlat(size_t n_u, size_t m_u, std::vector<int> & ans_out)
 {
-  const int n = static_cast<int>(cost.size());
-  if (n == 0) {
-    return {};
-  }
-  const int m = static_cast<int>(cost[0].size());
-  if (m == 0) {
-    return std::vector<int>(n, -1);
+  const int n = static_cast<int>(n_u);
+  const int m = static_cast<int>(m_u);
+  ans_out.assign(n_u, -1);
+  if (n == 0 || m == 0) {
+    return;
   }
 
   const int dim = std::max(n, m);
+  const int stride = dim + 1;
   constexpr double kBig = 1e9;
-  std::vector<std::vector<double>> a(dim + 1, std::vector<double>(dim + 1, kBig));
+  a_flat_.assign(static_cast<size_t>(stride * stride), kBig);
   for (int i = 0; i < n; ++i) {
     for (int j = 0; j < m; ++j) {
-      a[i + 1][j + 1] = cost[i][j];
+      a_flat_[static_cast<size_t>((i + 1) * stride + (j + 1))] =
+        cost_flat_[static_cast<size_t>(i * m + j)];
     }
   }
 
-  std::vector<double> u(dim + 1, 0.0), v(dim + 1, 0.0);
-  std::vector<int> p(dim + 1, 0), way(dim + 1, 0);
+  u_buf_.assign(static_cast<size_t>(stride), 0.0);
+  v_buf_.assign(static_cast<size_t>(stride), 0.0);
+  p_buf_.assign(static_cast<size_t>(stride), 0);
+  way_buf_.assign(static_cast<size_t>(stride), 0);
 
   for (int i = 1; i <= dim; ++i) {
-    p[0] = i;
+    p_buf_[0] = i;
     int j0 = 0;
-    std::vector<double> minv(dim + 1, std::numeric_limits<double>::infinity());
-    std::vector<bool> used(dim + 1, false);
+    minv_buf_.assign(static_cast<size_t>(stride), std::numeric_limits<double>::infinity());
+    used_buf_.assign(static_cast<size_t>(stride), 0);
     do {
-      used[j0] = true;
-      int i0 = p[j0], j1 = 0;
+      used_buf_[static_cast<size_t>(j0)] = 1;
+      const int i0 = p_buf_[static_cast<size_t>(j0)];
+      int j1 = 0;
       double delta = std::numeric_limits<double>::infinity();
       for (int j = 1; j <= dim; ++j) {
-        if (!used[j]) {
-          const double cur = a[i0][j] - u[i0] - v[j];
-          if (cur < minv[j]) {
-            minv[j] = cur;
-            way[j] = j0;
+        if (!used_buf_[static_cast<size_t>(j)]) {
+          const double cur =
+            a_flat_[static_cast<size_t>(i0 * stride + j)] -
+            u_buf_[static_cast<size_t>(i0)] -
+            v_buf_[static_cast<size_t>(j)];
+          if (cur < minv_buf_[static_cast<size_t>(j)]) {
+            minv_buf_[static_cast<size_t>(j)] = cur;
+            way_buf_[static_cast<size_t>(j)] = j0;
           }
-          if (minv[j] < delta) {
-            delta = minv[j];
+          if (minv_buf_[static_cast<size_t>(j)] < delta) {
+            delta = minv_buf_[static_cast<size_t>(j)];
             j1 = j;
           }
         }
       }
       for (int j = 0; j <= dim; ++j) {
-        if (used[j]) {
-          u[p[j]] += delta;
-          v[j] -= delta;
+        if (used_buf_[static_cast<size_t>(j)]) {
+          u_buf_[static_cast<size_t>(p_buf_[static_cast<size_t>(j)])] += delta;
+          v_buf_[static_cast<size_t>(j)] -= delta;
         } else {
-          minv[j] -= delta;
+          minv_buf_[static_cast<size_t>(j)] -= delta;
         }
       }
       j0 = j1;
-    } while (p[j0] != 0);
+    } while (p_buf_[static_cast<size_t>(j0)] != 0);
 
     do {
-      const int j1 = way[j0];
-      p[j0] = p[j1];
+      const int j1 = way_buf_[static_cast<size_t>(j0)];
+      p_buf_[static_cast<size_t>(j0)] = p_buf_[static_cast<size_t>(j1)];
       j0 = j1;
     } while (j0 != 0);
   }
 
-  std::vector<int> ans(n, -1);
   for (int j = 1; j <= dim; ++j) {
-    if (p[j] >= 1 && p[j] <= n && j >= 1 && j <= m) {
-      ans[p[j] - 1] = j - 1;
+    if (p_buf_[static_cast<size_t>(j)] >= 1 && p_buf_[static_cast<size_t>(j)] <= n &&
+        j >= 1 && j <= m)
+    {
+      ans_out[static_cast<size_t>(p_buf_[static_cast<size_t>(j)] - 1)] = j - 1;
     }
   }
+}
+
+std::vector<int> TrackManager::hungarianAssign(const std::vector<std::vector<double>> & cost)
+{
+  const size_t n = cost.size();
+  if (n == 0 || cost[0].empty()) {
+    return std::vector<int>(n, -1);
+  }
+  TrackManager scratch;
+  const size_t m = cost[0].size();
+  scratch.cost_flat_.resize(n * m);
+  for (size_t i = 0; i < n; ++i) {
+    for (size_t j = 0; j < m; ++j) {
+      scratch.cost_flat_[i * m + j] = cost[i][j];
+    }
+  }
+  std::vector<int> ans;
+  scratch.hungarianAssignFlat(n, m, ans);
   return ans;
 }
 
@@ -152,32 +177,35 @@ drone_interfaces::msg::TrackedObjects TrackManager::update(
   const size_t n_det = detections.detections.size();
   const size_t n_trk = tracks_.size();
   constexpr double kInvalid = 1e6;
-  std::vector<std::vector<double>> cost(n_det, std::vector<double>(n_trk, kInvalid));
-  std::vector<double> det_cx(n_det), det_cy(n_det), det_gate(n_det);
+  cost_flat_.assign(n_det * n_trk, kInvalid);
+  det_cx_buf_.resize(n_det);
+  det_cy_buf_.resize(n_det);
+  det_gate_buf_.resize(n_det);
 
   for (size_t i = 0; i < n_det; ++i) {
     const auto & det = detections.detections[i];
-    det_cx[i] = (det.center_x != 0.0f) ? det.center_x : (det.x + det.width * 0.5);
-    det_cy[i] = (det.center_y != 0.0f) ? det.center_y : (det.y + det.height * 0.5);
-    det_gate[i] = std::max(max_match_distance, static_cast<double>(std::max(det.width, det.height)));
+    det_cx_buf_[i] = (det.center_x != 0.0f) ? det.center_x : (det.x + det.width * 0.5);
+    det_cy_buf_[i] = (det.center_y != 0.0f) ? det.center_y : (det.y + det.height * 0.5);
+    det_gate_buf_[i] = std::max(max_match_distance, static_cast<double>(std::max(det.width, det.height)));
     for (size_t j = 0; j < n_trk; ++j) {
       if (tracks_[j].label != det.label) {
         continue;
       }
-      const double d = std::hypot(det_cx[i] - tracks_[j].cx, det_cy[i] - tracks_[j].cy);
-      if (d <= det_gate[i]) {
-        cost[i][j] = d;
+      const double d = std::hypot(det_cx_buf_[i] - tracks_[j].cx, det_cy_buf_[i] - tracks_[j].cy);
+      if (d <= det_gate_buf_[i]) {
+        cost_flat_[i * n_trk + j] = d;
       }
     }
   }
 
-  const std::vector<int> assignment = hungarianAssign(cost);
+  hungarianAssignFlat(n_det, n_trk, assign_buf_);
   drone_interfaces::msg::TrackedObjects out_msg;
+  out_msg.objects.reserve(n_det);
 
   for (size_t i = 0; i < n_det; ++i) {
     const auto & det = detections.detections[i];
-    int matched = (i < assignment.size()) ? assignment[i] : -1;
-    if (matched >= 0 && cost[i][static_cast<size_t>(matched)] >= kInvalid * 0.5) {
+    int matched = (i < assign_buf_.size()) ? assign_buf_[i] : -1;
+    if (matched >= 0 && cost_flat_[i * n_trk + static_cast<size_t>(matched)] >= kInvalid * 0.5) {
       matched = -1;
     }
 
@@ -186,10 +214,10 @@ drone_interfaces::msg::TrackedObjects TrackManager::update(
     if (matched >= 0) {
       auto & trk = tracks_[static_cast<size_t>(matched)];
       const double raw_dt = stamp_sec - trk.last_seen_sec;
-      trk.update(det_cx[i], det_cy[i]);
+      trk.update(det_cx_buf_[i], det_cy_buf_[i]);
       if (raw_dt > 0.01 && raw_dt < 1.5 && trk.vx == 0.0 && trk.vy == 0.0) {
-        trk.vx = (det_cx[i] - trk.cx) / raw_dt;
-        trk.vy = (det_cy[i] - trk.cy) / raw_dt;
+        trk.vx = (det_cx_buf_[i] - trk.cx) / raw_dt;
+        trk.vy = (det_cy_buf_[i] - trk.cy) / raw_dt;
       }
       trk.last_seen_sec = stamp_sec;
       assigned_id = trk.track_id;
@@ -201,7 +229,7 @@ drone_interfaces::msg::TrackedObjects TrackManager::update(
         next_track_id_ = 1;
       }
       TrackKF created;
-      created.init(assigned_id, det.label, det_cx[i], det_cy[i], stamp_sec);
+      created.init(assigned_id, det.label, det_cx_buf_[i], det_cy_buf_[i], stamp_sec);
       tracks_.push_back(created);
     }
 
@@ -213,8 +241,8 @@ drone_interfaces::msg::TrackedObjects TrackManager::update(
     tracked.y = det.y;
     tracked.width = det.width;
     tracked.height = det.height;
-    tracked.center_x = static_cast<float>(det_cx[i]);
-    tracked.center_y = static_cast<float>(det_cy[i]);
+    tracked.center_x = static_cast<float>(det_cx_buf_[i]);
+    tracked.center_y = static_cast<float>(det_cy_buf_[i]);
     tracked.velocity_x = static_cast<float>(vx);
     tracked.velocity_y = static_cast<float>(vy);
     out_msg.objects.push_back(tracked);

@@ -27,7 +27,7 @@ public:
   std::string name() const override {return "GazeboColorDetector";}
 
 private:
-  static void detectColorContours(
+  void detectColorContours(
     const cv::Mat & hsv,
     const std::string & label,
     const cv::Scalar & lower,
@@ -37,13 +37,17 @@ private:
     const builtin_interfaces::msg::Time & stamp,
     drone_interfaces::msg::Detections & out);
 
-  static void detectCadWalls(
+  void detectCadWalls(
     const cv::Mat & hsv,
     int horizon_y,
     const builtin_interfaces::msg::Time & stamp,
     drone_interfaces::msg::Detections & out);
 
   DetectorConfig config_;
+  cv::Mat hsv_buf_;
+  cv::Mat mask_buf_;
+  cv::Mat sky_mask_buf_;
+  cv::Mat floor_notch_buf_;
 };
 
 }  // namespace vision_pkg

@@ -220,18 +220,20 @@ private:
     if ((!latest_world_ && !grid_.hasScan() && !grid_.hasTerrain()) || !grid_pub_->is_activated()) {
       return;
     }
-    nav_msgs::msg::OccupancyGrid occ;
-    visualization_msgs::msg::Marker mk;
-    drone_interfaces::msg::HeightMapGrid hm;
+    auto occ = std::make_unique<nav_msgs::msg::OccupancyGrid>();
+    auto mk = std::make_unique<visualization_msgs::msg::Marker>();
+    auto hm = std::make_unique<drone_interfaces::msg::HeightMapGrid>();
+    const bool need_markers =
+      marker_pub_->is_activated() && marker_pub_->get_subscription_count() > 0;
     grid_.buildGridAndMarkers(
       readConfig(), drone_x_, drone_y_, has_odom_, latest_world_.get(),
-      this->now(), occ, mk, &hm);
-    grid_pub_->publish(occ);
-    if (marker_pub_->is_activated()) {
-      marker_pub_->publish(mk);
+      this->now(), *occ, *mk, hm.get(), need_markers);
+    grid_pub_->publish(std::move(occ));
+    if (need_markers) {
+      marker_pub_->publish(std::move(mk));
     }
     if (height_pub_->is_activated()) {
-      height_pub_->publish(hm);
+      height_pub_->publish(std::move(hm));
     }
     diag_->tick();
   }

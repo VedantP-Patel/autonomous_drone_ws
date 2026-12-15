@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "opencv2/core.hpp"
 #include "builtin_interfaces/msg/time.hpp"
 #include "drone_interfaces/msg/height_map_grid.hpp"
 #include "drone_interfaces/msg/mono_scan.hpp"
@@ -86,7 +87,8 @@ public:
     const builtin_interfaces::msg::Time & stamp,
     nav_msgs::msg::OccupancyGrid & occ_out,
     visualization_msgs::msg::Marker & marker_out,
-    drone_interfaces::msg::HeightMapGrid * height_map_out = nullptr);
+    drone_interfaces::msg::HeightMapGrid * height_map_out = nullptr,
+    bool build_markers = true);
 
 private:
   void raycastCell(
@@ -102,6 +104,12 @@ private:
   std::vector<uint8_t> scan_hits_buf_;
   std::vector<uint8_t> scan_misses_buf_;
   std::vector<float> scan_top_buf_;
+  cv::Mat free_mask_buf_;
+  cv::Mat dist_px_buf_;
+  cv::Mat top_mat_buf_;
+  cv::Mat top_dilated_buf_;
+  cv::Mat dilate_kernel_;
+  int cached_rad_px_ = -1;
   int grid_size_ = 120;
   bool has_scan_ = false;
   bool has_terrain_ = false;

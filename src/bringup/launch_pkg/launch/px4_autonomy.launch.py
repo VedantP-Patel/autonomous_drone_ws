@@ -3,7 +3,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription
-from launch.conditions import IfCondition
+from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -15,6 +15,11 @@ def generate_launch_description():
         'launch',
         'autonomy.launch.py'
     )
+    composable_launch = os.path.join(
+        get_package_share_directory('launch_pkg'),
+        'launch',
+        'pi4b_composable.launch.py'
+    )
 
     serial_dev = LaunchConfiguration('serial_dev')
     baud = LaunchConfiguration('baud')
@@ -23,6 +28,7 @@ def generate_launch_description():
     launch_agent = LaunchConfiguration('launch_agent')
     esp32_dev = LaunchConfiguration('esp32_dev')
     launch_esp32_agent = LaunchConfiguration('launch_esp32_agent')
+    use_composable = LaunchConfiguration('use_composable')
     model_path = LaunchConfiguration('model_path')
     depth_model_path = LaunchConfiguration('depth_model_path')
     front_image_topic = LaunchConfiguration('front_image_topic')
@@ -36,6 +42,7 @@ def generate_launch_description():
         DeclareLaunchArgument('launch_agent', default_value='true'),
         DeclareLaunchArgument('esp32_dev', default_value='/dev/ttyUSB0'),
         DeclareLaunchArgument('launch_esp32_agent', default_value='false'),
+        DeclareLaunchArgument('use_composable', default_value='true'),
         DeclareLaunchArgument('model_path', default_value=''),
         DeclareLaunchArgument('depth_model_path', default_value=''),
         DeclareLaunchArgument('front_image_topic', default_value='/camera/front/image_raw'),
@@ -63,7 +70,19 @@ def generate_launch_description():
             }],
         ),
         IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(composable_launch),
+            condition=IfCondition(use_composable),
+            launch_arguments={
+                'use_sim_time': 'false',
+                'model_path': model_path,
+                'depth_model_path': depth_model_path,
+                'front_image_topic': front_image_topic,
+                'downward_image_topic': downward_image_topic,
+            }.items(),
+        ),
+        IncludeLaunchDescription(
             PythonLaunchDescriptionSource(autonomy_launch),
+            condition=UnlessCondition(use_composable),
             launch_arguments={
                 'use_sim_time': 'false',
                 'use_stub_camera': 'false',
