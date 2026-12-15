@@ -1,11 +1,21 @@
+import os
+
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
+    default_mission_params = os.path.join(
+        get_package_share_directory('isdc_autonomy'),
+        'config',
+        'mission_params.yaml',
+    )
+
     use_sim_time = LaunchConfiguration('use_sim_time')
     use_stub_camera = LaunchConfiguration('use_stub_camera')
     front_image_topic = LaunchConfiguration('front_image_topic')
@@ -13,6 +23,9 @@ def generate_launch_description():
     model_path = LaunchConfiguration('model_path')
     depth_model_path = LaunchConfiguration('depth_model_path')
     gazebo_color_mode = LaunchConfiguration('gazebo_color_mode')
+    grid_size = LaunchConfiguration('grid_size')
+    resolution = LaunchConfiguration('resolution')
+    mission_params_file = LaunchConfiguration('mission_params_file')
 
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='false'),
@@ -22,6 +35,9 @@ def generate_launch_description():
         DeclareLaunchArgument('model_path', default_value=''),
         DeclareLaunchArgument('depth_model_path', default_value=''),
         DeclareLaunchArgument('gazebo_color_mode', default_value='false'),
+        DeclareLaunchArgument('grid_size', default_value='120'),
+        DeclareLaunchArgument('resolution', default_value='0.25'),
+        DeclareLaunchArgument('mission_params_file', default_value=default_mission_params),
 
         # REP-103 / REP-105 static sensor transforms relative to base_link
         Node(
@@ -59,7 +75,7 @@ def generate_launch_description():
             package='isdc_autonomy',
             executable='mission_controller',
             output='screen',
-            parameters=[{'use_sim_time': use_sim_time, 'pose_topic': '/local_pose'}],
+            parameters=[mission_params_file, {'use_sim_time': use_sim_time, 'pose_topic': '/local_pose'}],
         ),
         Node(
             package='vision_pkg',
@@ -172,6 +188,11 @@ def generate_launch_description():
             package='world_model_pkg',
             executable='occupancy_manager',
             output='screen',
-            parameters=[{'use_sim_time': use_sim_time, 'pose_topic': '/local_pose'}],
+            parameters=[{
+                'use_sim_time': use_sim_time,
+                'pose_topic': '/local_pose',
+                'grid_size': ParameterValue(grid_size, value_type=int),
+                'resolution': ParameterValue(resolution, value_type=float),
+            }],
         ),
     ])

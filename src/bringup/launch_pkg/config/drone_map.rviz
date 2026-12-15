@@ -9,7 +9,7 @@ Visualization Manager:
     - Class: rviz_default_plugins/Grid
       Enabled: true
       Name: Grid
-      Plane Cell Count: 30
+      Plane Cell Count: 80
       Cell Size: 1.0
       Reference Frame: odom
     - Class: rviz_default_plugins/TF
@@ -47,7 +47,7 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 26.0
+      Distance: 65.0
       Name: Current View
       Target Frame: odom
 Window Geometry:

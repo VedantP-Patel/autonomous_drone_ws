@@ -44,6 +44,9 @@ MissionControllerNode::MissionControllerNode(const rclcpp::NodeOptions & options
   declare_parameter("safety_repulsion_gain", 0.75);
   declare_parameter("min_scan_brake_dist", 0.75);
   declare_parameter("min_scan_slow_dist", 1.15);
+  declare_parameter("waypoints_x", std::vector<double>{10.5, -10.5, 10.5, 0.0});
+  declare_parameter("waypoints_y", std::vector<double>{10.5, 10.5, -10.5, 0.0});
+  declare_parameter("waypoints_z", std::vector<double>{2.5, 2.5, 2.5, 2.5});
 
   param_cb_handle_ = add_on_set_parameters_callback(
     std::bind(&MissionControllerNode::onParameterChange, this, std::placeholders::_1));
@@ -89,6 +92,22 @@ void MissionControllerNode::produceDiagnostics(diagnostic_updater::DiagnosticSta
 
 CallbackReturn MissionControllerNode::on_configure(const rclcpp_lifecycle::State &)
 {
+  const auto wx = get_parameter("waypoints_x").as_double_array();
+  const auto wy = get_parameter("waypoints_y").as_double_array();
+  const auto wz = get_parameter("waypoints_z").as_double_array();
+  if (!wx.empty() && wx.size() == wy.size() && wx.size() == wz.size()) {
+    waypoints_.clear();
+    waypoints_.reserve(wx.size());
+    for (size_t i = 0; i < wx.size(); ++i) {
+      waypoints_.push_back({wx[i], wy[i], wz[i]});
+    }
+    RCLCPP_INFO(get_logger(), "Loaded %zu mission waypoints from parameters.", waypoints_.size());
+  } else {
+    RCLCPP_WARN(
+      get_logger(),
+      "Invalid waypoints_x/y/z sizes (%zu/%zu/%zu); keeping %zu default waypoints.",
+      wx.size(), wy.size(), wz.size(), waypoints_.size());
+  }
   home_ = {0.0, 0.0, get_parameter("takeoff_alt").as_double()};
   cmd_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>("/cmd_vel", 10);
   mission_wp_pub_ = create_publisher<geometry_msgs::msg::Point>("/mission_waypoint", 10);

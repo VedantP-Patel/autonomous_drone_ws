@@ -1,0 +1,28 @@
+mission_controller:
+  ros__parameters:
+    auto_start: true
+    pose_topic: "/local_pose"
+    kp: 1.2
+    kp_yaw: 1.6
+    max_speed: 2.6
+    max_yaw_rate: 1.4
+    takeoff_alt: 2.0
+    hover_duration: 1.5
+    lookahead_dist: 1.85
+    max_accel: 2.8
+    waypoint_tolerance: 0.45
+    home_tolerance: 0.5
+    freeze_timeout: 0.5
+    hover_timeout: 1.0
+    emergency_timeout: 3.0
+    safety_bubble_cost: 65.0
+    safety_repulsion_gain: 0.75
+    min_scan_brake_dist: 0.85
+    min_scan_slow_dist: 1.65
+    # Corner tour on 75m x 75m arena7575:
+    # 0: NW (-33, +32) -> 1: SE (+31, -32) [opposite corners]
+    # 2: NE (+31, +32) [adjacent corner, pole side] -> 3: SW (-33, -32) [opposite corner]
+    # 4: NW (-33, +32) [adjacent corner] -> 5: Center (0, 0) [center + land]
+    waypoints_x: [-33.0,  31.0,  31.0, -33.0, -33.0,  0.0]
+    waypoints_y: [ 32.0, -32.0,  32.0, -32.0,  32.0,  0.0]
+    waypoints_z: [  2.5,   2.5,   2.5,   2.5,   2.5,  2.5]

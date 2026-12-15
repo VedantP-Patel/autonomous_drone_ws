@@ -26,13 +26,13 @@
       <direction>-0.4 0.2 -0.9</direction>
     </light>
 
-    <!-- Arena Floor (26m x 26m) -->
+    <!-- Arena Floor (80m x 80m covering 75m x 75m STL arena) -->
     <model name="ground_plane">
       <static>true</static>
       <link name="link">
         <collision name="collision"><geometry><plane><normal>0 0 1</normal></plane></geometry></collision>
         <visual name="visual">
-          <geometry><plane><normal>0 0 1</normal><size>26 26</size></plane></geometry>
+          <geometry><plane><normal>0 0 1</normal><size>80 80</size></plane></geometry>
           <material><ambient>0.22 0.24 0.28 1</ambient><diffuse>0.22 0.24 0.28 1</diffuse></material>
         </visual>
       </link>
@@ -65,15 +65,15 @@
       </link>
     </model>
 
-    <!-- Custom CAD Arena (Part2.STL: 25000x25000x10010 mm -> 25x25x10.01 m) -->
+    <!-- Custom CAD Arena (arena7575.STL: 75000x75000x20010 mm -> 75x75x20.01 m; center corridor at (0,0)) -->
     <model name="custom_arena">
       <static>true</static>
-      <pose>-12.5 -12.5 0 0 0 0</pose>
+      <pose>-39.5 -37.5 0 0 0 0</pose>
       <link name="link">
         <collision name="collision">
           <geometry>
             <mesh>
-              <uri>meshes/Part2.STL</uri>
+              <uri>meshes/arena7575.STL</uri>
               <scale>0.001 0.001 0.001</scale>
             </mesh>
           </geometry>
@@ -81,7 +81,7 @@
         <visual name="visual">
           <geometry>
             <mesh>
-              <uri>meshes/Part2.STL</uri>
+              <uri>meshes/arena7575.STL</uri>
               <scale>0.001 0.001 0.001</scale>
             </mesh>
           </geometry>
@@ -190,7 +190,7 @@
             </image>
             <clip>
               <near>0.03</near>
-              <far>50.0</far>
+              <far>80.0</far>
             </clip>
           </camera>
         </sensor>

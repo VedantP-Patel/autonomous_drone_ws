@@ -30,6 +30,11 @@ def generate_launch_description():
         'config',
         'drone_map.rviz'
     )
+    arena_mission_params = os.path.join(
+        get_package_share_directory('isdc_autonomy'),
+        'config',
+        'arena7575_mission.yaml'
+    )
 
     gz_args = LaunchConfiguration('gz_args')
     use_rviz = LaunchConfiguration('use_rviz')
@@ -96,6 +101,9 @@ def generate_launch_description():
                 'gazebo_color_mode': 'true',
                 'front_image_topic': '/camera/front/image_raw',
                 'downward_image_topic': '/camera/downward/image_raw',
+                'grid_size': '200',
+                'resolution': '0.40',
+                'mission_params_file': arena_mission_params,
             }.items()
         ),
         # Delay RViz2 launch by 3.5s so Gazebo finishes mapping its window first and RViz pops cleanly on top
