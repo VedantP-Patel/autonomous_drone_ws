@@ -60,6 +60,19 @@ TEST(DroneCommonIpmTest, FloorContactDistanceAndBearing)
   // Bearing: pixel left of center produces positive FLU yaw bearing
   EXPECT_GT(drone_common::bearingRadFromPixelX(160.0, img_w, 1.047), 0.1);
   EXPECT_LT(drone_common::bearingRadFromPixelX(480.0, img_w, 1.047), -0.1);
+
+  // Uphill terrain ahead must shorten floor-contact distance relative to flat ground
+  const double flat_d = drone_common::floorContactDistance(
+    360.0, 240.0, 2.0, 0.0, 320.0, cy, fy, 0.35, 25.0, nullptr, 0.0);
+  const double uphill_d = drone_common::floorContactDistance(
+    360.0, 240.0, 2.0, 0.0, 320.0, cy, fy, 0.35, 25.0, nullptr, 0.20);
+  EXPECT_LT(uphill_d, flat_d);
+
+  // Obstacle top height: 2.0m barrier at 8.0m ahead viewed from 2.5m (y_top ~ 274.6 px)
+  const double obs_top = drone_common::estimateObstacleTopZ(274.6, 2.5, 8.0, 0.0, 320.0, cy, fy);
+  EXPECT_NEAR(obs_top, 2.0, 0.12);
+  EXPECT_NEAR(
+    drone_common::estimateObstacleTopZ(4.0, 2.5, 8.0, 0.0, 320.0, cy, fy), 99.0, 1e-6);
 }
 
 int main(int argc, char ** argv)

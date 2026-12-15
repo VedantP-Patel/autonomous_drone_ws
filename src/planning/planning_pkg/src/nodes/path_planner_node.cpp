@@ -25,13 +25,19 @@ PathPlannerNode::PathPlannerNode(const rclcpp::NodeOptions & options)
     "path_planner",
     rclcpp::NodeOptions(options).use_intra_process_comms(true))
 {
-  declare_parameter("planner_plugin", "planning_pkg::EsdfAStarPlanner");
+  declare_parameter("planner_plugin", "planning_pkg::LazyThetaStarPlanner");
   declare_parameter("lethal_cost_threshold", 95);
-  declare_parameter("los_cost_threshold", 58);
-  declare_parameter("replan_cost_threshold", 72);
+  declare_parameter("los_cost_threshold", 35);
+  declare_parameter("replan_cost_threshold", 50);
   declare_parameter("lookahead_distance", 1.45);
   declare_parameter("replan_improvement_ratio", 0.88);
-  declare_parameter("esdf_weight", 0.18);
+  declare_parameter("esdf_weight", 0.28);
+  declare_parameter("esdf_quad_weight", 36.0);
+  declare_parameter("climb_weight", 4.5);
+  declare_parameter("max_climb_agl", 6.0);
+  declare_parameter("desired_agl", 2.5);
+  declare_parameter("min_agl", 1.1);
+  declare_parameter("vertical_clearance", 1.25);
   declare_parameter("pose_topic", "/odom");
 
   param_cb_handle_ = add_on_set_parameters_callback(
@@ -100,6 +106,11 @@ CallbackReturn PathPlannerNode::on_configure(const rclcpp_lifecycle::State &)
     [this](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
       latest_grid_ = msg;
     });
+  height_sub_ = create_subscription<drone_interfaces::msg::HeightMapGrid>(
+    "/height_map", 10,
+    [this](const drone_interfaces::msg::HeightMapGrid::SharedPtr msg) {
+      latest_height_ = msg;
+    });
 
   path_pub_ = create_publisher<nav_msgs::msg::Path>("/planned_path", 10);
   safe_wp_pub_ = create_publisher<geometry_msgs::msg::PointStamped>("/safe_waypoint", 10);
@@ -135,6 +146,7 @@ CallbackReturn PathPlannerNode::on_cleanup(const rclcpp_lifecycle::State &)
   odom_sub_.reset();
   waypoint_sub_.reset();
   grid_sub_.reset();
+  height_sub_.reset();
   path_pub_.reset();
   safe_wp_pub_.reset();
   planner_plugin_.reset();
@@ -157,6 +169,12 @@ void PathPlannerNode::planStep()
   cfg.lethal_cost_threshold = static_cast<int>(get_parameter("lethal_cost_threshold").as_int());
   cfg.los_cost_threshold = static_cast<int>(get_parameter("los_cost_threshold").as_int());
   cfg.esdf_weight = get_parameter("esdf_weight").as_double();
+  cfg.esdf_quad_weight = get_parameter("esdf_quad_weight").as_double();
+  cfg.climb_weight = get_parameter("climb_weight").as_double();
+  cfg.max_climb_agl = get_parameter("max_climb_agl").as_double();
+  cfg.desired_agl = get_parameter("desired_agl").as_double();
+  cfg.min_agl = get_parameter("min_agl").as_double();
+  cfg.vertical_clearance = get_parameter("vertical_clearance").as_double();
   planner_plugin_->configure(cfg);
 
   const int replan_cost = static_cast<int>(get_parameter("replan_cost_threshold").as_int());
@@ -164,8 +182,8 @@ void PathPlannerNode::planStep()
   const double improve_ratio = get_parameter("replan_improvement_ratio").as_double();
 
   std::vector<geometry_msgs::msg::Point> candidate;
-  if (latest_grid_ && planner_plugin_->makePlan(
-      *latest_grid_, current_pos_, mission_waypoint_, candidate))
+  if (latest_grid_ && planner_plugin_->makePlanWithHeight(
+      *latest_grid_, latest_height_.get(), current_pos_, mission_waypoint_, candidate))
   {
     bool existing_valid = active_waypoints_.size() >= 2;
     if (existing_valid) {
@@ -176,8 +194,9 @@ void PathPlannerNode::planStep()
           std::hypot(
             active_waypoints_[i].x - current_pos_.x,
             active_waypoints_[i].y - current_pos_.y));
-        if (i > 0 && !PathSmoother::lineOfSightFree(
-            *latest_grid_, active_waypoints_[i - 1], active_waypoints_[i], replan_cost))
+        if (i > 0 && !PathSmoother::lineOfSightFree3D(
+            *latest_grid_, latest_height_.get(),
+            active_waypoints_[i - 1], active_waypoints_[i], replan_cost, cfg))
         {
           existing_valid = false;
           break;

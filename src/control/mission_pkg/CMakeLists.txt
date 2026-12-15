@@ -25,6 +25,7 @@ add_library(${PROJECT_NAME}_core SHARED
   src/core/safety_bubble.cpp
   src/core/pursuit_controller.cpp
   src/core/failsafe_monitor.cpp
+  src/core/terrain_follower.cpp
 )
 target_include_directories(${PROJECT_NAME}_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

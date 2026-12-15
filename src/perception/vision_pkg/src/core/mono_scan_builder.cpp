@@ -46,7 +46,9 @@ drone_interfaces::msg::MonoScan MonoScanBuilder::buildScan(
   const image_geometry::PinholeCameraModel & cam,
   bool use_cam,
   double pitch_rad,
-  double drone_z,
+  double drone_agl,
+  double cam_world_z,
+  double ground_pitch_rad,
   bool has_odom,
   int horizon_y,
   const drone_interfaces::msg::MonoScan * flow_scan,
@@ -77,6 +79,8 @@ drone_interfaces::msg::MonoScan MonoScanBuilder::buildScan(
   scan.range_max = static_cast<float>(max_range);
   scan.ranges.assign(static_cast<size_t>(num_rays), static_cast<float>(max_range));
   scan.valid.assign(static_cast<size_t>(num_rays), scene_active);
+  scan.obstacle_tops_z.assign(static_cast<size_t>(num_rays), 0.0f);
+  scan.terrain_pitch_rad = static_cast<float>(ground_pitch_rad);
 
   int clipped_wall_px = 0;
   for (const auto & det : detections.detections) {
@@ -99,25 +103,25 @@ drone_interfaces::msg::MonoScan MonoScanBuilder::buildScan(
       if (y_bot >= bgr.rows - 14) {
         const double wall_close = 700.0 / static_cast<double>(std::max(1, det.height));
         const double clipped_bound = drone_common::clippedWallDistance(
-          y_bot, det.height, 700.0, has_odom ? drone_z : 0.0, pitch_rad,
+          y_bot, det.height, 700.0, has_odom ? drone_agl : 0.0, pitch_rad,
           cx, cy, fy, 0.55, max_range, cam_ptr);
         est_range = (wide_blocking_wall && det.y <= 8) ?
           std::min(clipped_bound, 0.95) :
           std::min(clipped_bound, std::clamp(wall_close * 1.35, 1.45, 2.2));
-      } else if (has_odom && drone_z > 0.45) {
+      } else if (has_odom && drone_agl > 0.45) {
         est_range = drone_common::floorContactDistance(
-          y_bot, static_cast<double>(horizon_y), drone_z, pitch_rad,
-          cx, cy, fy, 0.35, max_range, cam_ptr);
+          y_bot, static_cast<double>(horizon_y), drone_agl, pitch_rad,
+          cx, cy, fy, 0.35, max_range, cam_ptr, ground_pitch_rad);
       } else {
         est_range = 700.0 / static_cast<double>(det.height);
       }
     } else {
       const double k = (det.label == "pillar") ? 1040.0 : 500.0;
       est_range = std::max(0.35, k / static_cast<double>(det.height));
-      if (has_odom && drone_z > 0.45 && y_bot > horizon_y + 20 && y_bot < bgr.rows - 8) {
+      if (has_odom && drone_agl > 0.45 && y_bot > horizon_y + 20 && y_bot < bgr.rows - 8) {
         const double ground_d = drone_common::floorContactDistance(
-          y_bot, static_cast<double>(horizon_y), drone_z, pitch_rad,
-          cx, cy, fy, 0.35, max_range, cam_ptr);
+          y_bot, static_cast<double>(horizon_y), drone_agl, pitch_rad,
+          cx, cy, fy, 0.35, max_range, cam_ptr, ground_pitch_rad);
         if (ground_d < max_range - 0.1) {
           est_range = 0.5 * est_range + 0.5 * ground_d;
         }
@@ -127,6 +131,10 @@ drone_interfaces::msg::MonoScan MonoScanBuilder::buildScan(
     if (est_range >= max_range - 0.15) {
       continue;
     }
+    const double obs_top_z = has_odom
+      ? drone_common::estimateObstacleTopZ(
+          static_cast<double>(det.y), cam_world_z, est_range, pitch_rad, cx, cy, fy, cam_ptr)
+      : 99.0;
     const double left_az = std::atan((cx - static_cast<double>(det.x)) / fx);
     const double right_az = std::atan((cx - static_cast<double>(det.x + det.width)) / fx);
     const int k_min = std::clamp(
@@ -138,6 +146,9 @@ drone_interfaces::msg::MonoScan MonoScanBuilder::buildScan(
       scan.ranges[static_cast<size_t>(ray)] = std::min(
         scan.ranges[static_cast<size_t>(ray)],
         static_cast<float>(std::clamp(est_range, 0.35, max_range)));
+      scan.obstacle_tops_z[static_cast<size_t>(ray)] = std::max(
+        scan.obstacle_tops_z[static_cast<size_t>(ray)],
+        static_cast<float>(obs_top_z));
     }
   }
 
@@ -147,6 +158,12 @@ drone_interfaces::msg::MonoScan MonoScanBuilder::buildScan(
         scan.valid[static_cast<size_t>(ray)] = true;
         scan.ranges[static_cast<size_t>(ray)] = std::min(
           scan.ranges[static_cast<size_t>(ray)], flow_scan->ranges[static_cast<size_t>(ray)]);
+        if (flow_scan->ranges[static_cast<size_t>(ray)] < max_range - 0.15f &&
+            scan.obstacle_tops_z[static_cast<size_t>(ray)] <= 0.1f)
+        {
+          scan.obstacle_tops_z[static_cast<size_t>(ray)] =
+            static_cast<float>(has_odom ? (cam_world_z + 2.5) : 99.0);
+        }
       }
     }
   }

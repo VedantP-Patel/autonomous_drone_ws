@@ -59,9 +59,10 @@ private:
       if (obj.confidence < min_confidence) {
         continue;
       }
+      const double eff_max_dist = (obj.label == "wall") ? std::min(max_dist, 1.25) : max_dist;
       if (!std::isfinite(obj.estimated_distance) ||
           obj.estimated_distance <= 0.0f ||
-          obj.estimated_distance > max_dist)
+          obj.estimated_distance > eff_max_dist)
       {
         continue;
       }

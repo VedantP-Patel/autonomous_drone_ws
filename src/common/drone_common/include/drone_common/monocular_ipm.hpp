@@ -27,27 +27,50 @@ inline double raySlopeRad(
   return std::atan((y_px - cy) / std::max(1.0, fy));
 }
 
-/// Pure floor-contact Inverse Perspective Mapping (IPM) distance along ground plane.
+/// Floor-contact Inverse Perspective Mapping (IPM) distance along flat or sloped terrain.
+/// ground_pitch_rad > 0 indicates uphill terrain rising ahead of the drone.
 inline double floorContactDistance(
   double y_bot,
   double horizon_y,
-  double drone_z,
+  double drone_agl,
   double pitch_rad,
   double cx,
   double cy,
   double fy,
   double min_dist = 0.35,
   double max_dist = 25.0,
-  const image_geometry::PinholeCameraModel * cam_model = nullptr)
+  const image_geometry::PinholeCameraModel * cam_model = nullptr,
+  double ground_pitch_rad = 0.0)
 {
-  if (drone_z <= 0.45 || y_bot <= horizon_y + 24.0) {
+  if (drone_agl <= 0.45 || y_bot <= horizon_y + 24.0) {
     return max_dist;
   }
   const double depress = pitch_rad + raySlopeRad(y_bot, cx, cy, fy, cam_model);
-  if (depress <= 0.055) {
+  const double denom = std::tan(depress) + std::tan(std::clamp(ground_pitch_rad, -0.5, 0.5));
+  if (depress <= 0.04 || denom <= 0.055) {
     return max_dist;
   }
-  return std::clamp(drone_z / std::tan(depress), min_dist, max_dist);
+  return std::clamp(drone_agl / denom, min_dist, max_dist);
+}
+
+/// Estimate world top elevation (meters) of a detected obstacle from its top pixel row y_top.
+/// Returns 99.0 when the bounding box is clipped at the top of the frame (tall building / wall).
+inline double estimateObstacleTopZ(
+  double y_top,
+  double cam_world_z,
+  double dist_m,
+  double pitch_rad,
+  double cx,
+  double cy,
+  double fy,
+  const image_geometry::PinholeCameraModel * cam_model = nullptr)
+{
+  if (y_top <= 8.0) {
+    return 99.0;
+  }
+  const double depress_top = pitch_rad + raySlopeRad(y_top, cx, cy, fy, cam_model);
+  const double elev_rad = std::clamp(-depress_top, -1.2, 1.2);
+  return std::clamp(cam_world_z + dist_m * std::tan(elev_rad), cam_world_z - 10.0, 98.0);
 }
 
 /// Clipped wall distance when wall bottom extends past bottom of camera frame.

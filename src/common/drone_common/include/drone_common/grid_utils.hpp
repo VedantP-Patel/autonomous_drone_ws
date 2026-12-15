@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <utility>
+#include <vector>
 
 #include "nav_msgs/msg/map_meta_data.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
@@ -64,6 +65,27 @@ inline int8_t sampleGridCost(
   }
   const int8_t val = grid.data[idx];
   return (val < 0) ? fallback_cost : val;
+}
+
+/// Sample continuous float value [meters] from a synchronized elevation or height layer.
+inline float sampleFloatGrid(
+  const nav_msgs::msg::MapMetaData & info,
+  const std::vector<float> & layer,
+  double wx,
+  double wy,
+  float fallback = 0.0f)
+{
+  int gx = 0;
+  int gy = 0;
+  if (!worldToGrid(info, wx, wy, gx, gy)) {
+    return fallback;
+  }
+  const size_t idx =
+    static_cast<size_t>(gy) * static_cast<size_t>(info.width) + static_cast<size_t>(gx);
+  if (idx >= layer.size()) {
+    return fallback;
+  }
+  return std::isfinite(layer[idx]) ? layer[idx] : fallback;
 }
 
 }  // namespace drone_common

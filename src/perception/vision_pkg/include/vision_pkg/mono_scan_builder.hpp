@@ -27,7 +27,7 @@ struct MonoScanConfig
   int depth_input_size = 192;
 };
 
-/// Synthesizes 2D metric /mono_scan by fusing IPM wall rays, optical-flow rays, and optional ONNX depth.
+/// Synthesizes 2D metric /mono_scan + per-ray roof elevations by fusing IPM rays, flow rays, and optional ONNX depth.
 class MonoScanBuilder
 {
 public:
@@ -42,7 +42,9 @@ public:
     const image_geometry::PinholeCameraModel & cam,
     bool use_cam,
     double pitch_rad,
-    double drone_z,
+    double drone_agl,
+    double cam_world_z,
+    double ground_pitch_rad,
     bool has_odom,
     int horizon_y,
     const drone_interfaces::msg::MonoScan * flow_scan,

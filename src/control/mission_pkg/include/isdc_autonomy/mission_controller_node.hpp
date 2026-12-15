@@ -17,12 +17,15 @@
 #include "drone_interfaces/msg/flow_status.hpp"
 #include "drone_interfaces/msg/mission_state.hpp"
 #include "drone_interfaces/msg/mono_scan.hpp"
+#include "drone_interfaces/msg/terrain_status.hpp"
 #include "geometry_msgs/msg/point.hpp"
 #include "geometry_msgs/msg/point_stamped.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
+#include "geometry_msgs/msg/vector3_stamped.hpp"
 #include "isdc_autonomy/failsafe_monitor.hpp"
 #include "isdc_autonomy/mission_types.hpp"
 #include "isdc_autonomy/safety_bubble.hpp"
+#include "isdc_autonomy/terrain_follower.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "nav_msgs/msg/path.hpp"
@@ -85,6 +88,8 @@ private:
   rclcpp::Subscription<drone_interfaces::msg::MonoScan>::SharedPtr scan_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PointStamped>::SharedPtr landing_target_sub_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr land_detected_sub_;
+  rclcpp::Subscription<drone_interfaces::msg::TerrainStatus>::SharedPtr terrain_sub_;
+  rclcpp::Subscription<geometry_msgs::msg::Vector3Stamped>::SharedPtr terrain_cue_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
 
   rclcpp::Time hover_start_time_{0, 0, RCL_ROS_TIME};
@@ -94,6 +99,8 @@ private:
   rclcpp::Time last_flow_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_grid_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_scan_time_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time last_terrain_time_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time last_cue_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_landing_target_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_odom_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time wp_avoid_window_start_{0, 0, RCL_ROS_TIME};
@@ -110,6 +117,8 @@ private:
   nav_msgs::msg::OccupancyGrid::SharedPtr latest_grid_;
   drone_interfaces::msg::MonoScan::SharedPtr latest_scan_;
   drone_interfaces::msg::FlowStatus latest_flow_{};
+  drone_interfaces::msg::TerrainStatus latest_terrain_{};
+  geometry_msgs::msg::Vector3Stamped latest_cue_{};
   geometry_msgs::msg::PointStamped landing_target_{};
 
   std::vector<Waypoint> waypoints_ = {
@@ -138,6 +147,8 @@ private:
   bool has_avoided_ = false;
   bool has_path_ = false;
   bool has_flow_ = false;
+  bool has_terrain_ = false;
+  bool has_cue_ = false;
   bool has_landing_target_ = false;
   bool has_wp_progress_ = false;
   bool fcu_land_detected_ = false;

@@ -161,6 +161,24 @@ CallbackReturn DetectorNode::on_configure(const rclcpp_lifecycle::State &)
       latest_flow_scan_ = msg;
       last_flow_scan_time_ = this->now();
     });
+  terrain_sub_ = create_subscription<drone_interfaces::msg::TerrainStatus>(
+    "/terrain_agl", 10, [this](const drone_interfaces::msg::TerrainStatus & msg) {
+      if (std::isfinite(msg.agl_m) && msg.agl_m > 0.2f) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        agl_m_ = msg.agl_m;
+        last_agl_time_ = this->now();
+        has_agl_ = true;
+      }
+    });
+  terrain_cue_sub_ = create_subscription<geometry_msgs::msg::Vector3Stamped>(
+    "/front_terrain_cue", 10, [this](const geometry_msgs::msg::Vector3Stamped & msg) {
+      if (std::isfinite(msg.vector.x) && msg.vector.z >= 0.25) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        ground_pitch_rad_ = std::clamp(msg.vector.x, -0.45, 0.45);
+        last_slope_time_ = this->now();
+        has_slope_ = true;
+      }
+    });
 
   pub_ = create_publisher<drone_interfaces::msg::Detections>("/detections", 10);
   scan_pub_ = create_publisher<drone_interfaces::msg::MonoScan>("/mono_scan", 10);
@@ -202,6 +220,8 @@ CallbackReturn DetectorNode::on_cleanup(const rclcpp_lifecycle::State &)
   imu_sub_.reset();
   odom_sub_.reset();
   flow_scan_sub_.reset();
+  terrain_sub_.reset();
+  terrain_cue_sub_.reset();
   pub_.reset();
   scan_pub_.reset();
   detector_plugin_.reset();
@@ -299,14 +319,21 @@ void DetectorNode::processFrame(cv::Mat frame, const builtin_interfaces::msg::Ti
   image_geometry::PinholeCameraModel cam_snap;
   double pitch_snap = 0.0;
   double z_snap = 2.0;
+  double agl_snap = 2.0;
+  double slope_snap = 0.0;
   bool odom_snap = false;
   drone_interfaces::msg::MonoScan::SharedPtr flow_snap;
   rclcpp::Time flow_time(0, 0, RCL_ROS_TIME);
+  const auto now_snap = this->now();
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     cam_snap = cam_model_;
     pitch_snap = pitch_rad_;
     z_snap = drone_z_;
+    const bool agl_fresh = has_agl_ && (now_snap - last_agl_time_).seconds() < 1.0;
+    agl_snap = agl_fresh ? agl_m_ : drone_z_;
+    const bool slope_fresh = has_slope_ && (now_snap - last_slope_time_).seconds() < 0.8;
+    slope_snap = slope_fresh ? ground_pitch_rad_ : 0.0;
     odom_snap = has_odom_;
     flow_snap = latest_flow_scan_;
     flow_time = last_flow_scan_time_;
@@ -331,7 +358,7 @@ void DetectorNode::processFrame(cv::Mat frame, const builtin_interfaces::msg::Ti
 
   DetectorContext ctx;
   ctx.horizon_y = horizon_y;
-  ctx.drone_z = z_snap;
+  ctx.drone_z = agl_snap;
   ctx.has_odom = odom_snap;
   ctx.now_sec = this->now().seconds();
   ctx.confidence_threshold = get_parameter("confidence_threshold").as_double();
@@ -358,7 +385,7 @@ void DetectorNode::processFrame(cv::Mat frame, const builtin_interfaces::msg::Ti
   const bool flow_fresh = flow_snap && (this->now() - flow_time).seconds() < 0.6;
   auto scan_msg = scan_builder_.buildScan(
     frame, detections_msg, scan_cfg, cam_snap, use_cam,
-    pitch_snap, z_snap, odom_snap, horizon_y,
+    pitch_snap, agl_snap, z_snap, slope_snap, odom_snap, horizon_y,
     flow_fresh ? flow_snap.get() : nullptr, stamp);
 
   if (pub_->is_activated()) {

@@ -12,7 +12,7 @@
 namespace planning_pkg
 {
 
-/// 8-connected ESDF-penalized A* + Line-of-Sight string pull + cubic B-spline planner plugin.
+/// 8-connected quadratic-ESDF 2.5D A* + elastic B-spline planner plugin.
 class EsdfAStarPlanner : public IGlobalPlanner
 {
 public:
@@ -20,6 +20,13 @@ public:
 
   bool makePlan(
     const nav_msgs::msg::OccupancyGrid & grid,
+    const geometry_msgs::msg::Point & start,
+    const geometry_msgs::msg::Point & goal,
+    std::vector<geometry_msgs::msg::Point> & out_path) override;
+
+  bool makePlanWithHeight(
+    const nav_msgs::msg::OccupancyGrid & grid,
+    const drone_interfaces::msg::HeightMapGrid * height_map,
     const geometry_msgs::msg::Point & start,
     const geometry_msgs::msg::Point & goal,
     std::vector<geometry_msgs::msg::Point> & out_path) override;

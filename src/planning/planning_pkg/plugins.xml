@@ -1,5 +1,8 @@
 <library path="planning_pkg_plugins">
   <class type="planning_pkg::EsdfAStarPlanner" base_class_type="planning_pkg::IGlobalPlanner">
-    <description>8-connected ESDF-weighted A* planner with Line-of-Sight string pull and cubic B-spline smoother.</description>
+    <description>8-connected quadratic-ESDF 2.5D A* planner with elastic gradient relaxation and cubic B-spline smoother.</description>
+  </class>
+  <class type="planning_pkg::LazyThetaStarPlanner" base_class_type="planning_pkg::IGlobalPlanner">
+    <description>Any-angle 2.5D Lazy Theta* planner (A* + deferred 3D LoS parent shortcuts) with elastic ESDF relaxation and C2 B-spline smoother.</description>
   </class>
 </library>

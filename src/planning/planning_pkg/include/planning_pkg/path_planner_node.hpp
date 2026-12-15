@@ -14,6 +14,7 @@
 #include "rclcpp_lifecycle/lifecycle_publisher.hpp"
 
 #include "drone_common/lifecycle_helpers.hpp"
+#include "drone_interfaces/msg/height_map_grid.hpp"
 #include "geometry_msgs/msg/point.hpp"
 #include "geometry_msgs/msg/point_stamped.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
@@ -56,11 +57,13 @@ private:
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<geometry_msgs::msg::Point>::SharedPtr waypoint_sub_;
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr grid_sub_;
+  rclcpp::Subscription<drone_interfaces::msg::HeightMapGrid>::SharedPtr height_sub_;
   rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr path_pub_;
   rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::PointStamped>::SharedPtr safe_wp_pub_;
   rclcpp::TimerBase::SharedPtr timer_;
 
   nav_msgs::msg::OccupancyGrid::SharedPtr latest_grid_;
+  drone_interfaces::msg::HeightMapGrid::SharedPtr latest_height_;
   geometry_msgs::msg::Point current_pos_{};
   geometry_msgs::msg::Point mission_waypoint_{};
   std::vector<geometry_msgs::msg::Point> active_waypoints_;

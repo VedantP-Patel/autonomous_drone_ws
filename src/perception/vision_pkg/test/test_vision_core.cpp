@@ -9,6 +9,7 @@
 #include "vision_pkg/floor_seam_detector.hpp"
 #include "vision_pkg/gazebo_color_detector.hpp"
 #include "vision_pkg/mono_scan_builder.hpp"
+#include "vision_pkg/optical_flow_estimators.hpp"
 
 TEST(VisionCoreTest, GazeboColorAndCadWallDetectionExcludesSky)
 {
@@ -63,9 +64,10 @@ TEST(VisionCoreTest, FloorSeamDetectorFindsDarkObstacleAndBuildsMonoScan)
   vision_pkg::MonoScanConfig scan_cfg;
   image_geometry::PinholeCameraModel cam;
   const auto scan = scan_builder.buildScan(
-    bgr, dets, scan_cfg, cam, false, 0.0, 2.0, true, 240, nullptr, stamp);
+    bgr, dets, scan_cfg, cam, false, 0.0, 2.0, 2.0, 0.0, true, 240, nullptr, stamp);
 
   EXPECT_EQ(scan.ranges.size(), 24u);
+  EXPECT_EQ(scan.obstacle_tops_z.size(), 24u);
   bool saw_close_ray = false;
   for (float r : scan.ranges) {
     if (r < 7.8f) {
@@ -73,6 +75,33 @@ TEST(VisionCoreTest, FloorSeamDetectorFindsDarkObstacleAndBuildsMonoScan)
     }
   }
   EXPECT_TRUE(saw_close_ray);
+}
+
+TEST(VisionCoreTest, OpticalFlowAglAndSlopeEstimation)
+{
+  vision_pkg::OpticalFlowAglEstimator agl_est;
+  // Flying forward 2.0 m/s over a 2.5m-AGL surface with fy=277px, dt=0.05s -> flow = 277*2*0.05/2.5 = 11.08px
+  // Add gentle uphill pitch (front closer -> faster flow in upper rows)
+  std::vector<vision_pkg::FlowSample> samples;
+  for (int i = 0; i < 8; ++i) {
+    const double x = 80.0 + (i % 4) * 50.0;
+    const double y = (i < 4) ? 60.0 : 180.0;
+    const double dv = (y < 120.0) ? 13.5 : 9.2;  // front closer -> uphill ahead
+    samples.push_back({x, y, 0.0, dv});
+  }
+  vision_pkg::DownwardAglOutput agl_out;
+  for (int step = 0; step < 6; ++step) {
+    agl_out = agl_est.update(
+      samples, 2.0, 0.0, 3.0, 0.05, 277.0, 277.0, 320.0, 240.0, false, 0.0, false, 0.0);
+  }
+  EXPECT_GT(agl_out.agl_m, 1.8);
+  EXPECT_LT(agl_out.agl_m, 3.2);
+  EXPECT_GT(agl_out.slope_pitch_rad, 0.15);
+
+  const auto slope_out = vision_pkg::FrontFlowSlopeAnalyzer::analyze(
+    {0.8, 0.9, 0.85, 0.88}, {0.4, 0.4, 0.4, 0.4}, true, true);
+  EXPECT_GT(slope_out.ahead_pitch_rad, 0.1);
+  EXPECT_TRUE(slope_out.rising_ground_ahead);
 }
 
 int main(int argc, char ** argv)

@@ -27,6 +27,11 @@ void LogOddsGrid::ensureSize(int size)
   if (grid_size_ != clamped || log_odds_.size() != need) {
     grid_size_ = clamped;
     log_odds_.assign(need, 0.0f);
+    terrain_z_.assign(need, 0.0f);
+    obstacle_top_z_.assign(need, 0.0f);
+    scan_hits_buf_.assign(need, 0);
+    scan_misses_buf_.assign(need, 0);
+    scan_top_buf_.assign(need, 0.0f);
   }
 }
 
@@ -50,8 +55,10 @@ void LogOddsGrid::computeOrigin(
 
 void LogOddsGrid::raycastCell(
   int x0, int y0, int x1, int y1, bool hit_end,
+  float hit_top_z,
   std::vector<uint8_t> & scan_hits,
-  std::vector<uint8_t> & scan_misses) const
+  std::vector<uint8_t> & scan_misses,
+  std::vector<float> & scan_top_z) const
 {
   const bool end_in_bounds = (x1 >= 0 && x1 < grid_size_ && y1 >= 0 && y1 < grid_size_);
   cv::Point p0(x0, y0), p1(x1, y1);
@@ -66,6 +73,9 @@ void LogOddsGrid::raycastCell(
     const size_t idx = static_cast<size_t>(pt.y * grid_size_ + pt.x);
     if (hit_end && end_in_bounds && pt.x == x1 && pt.y == y1) {
       scan_hits[idx] = 1;
+      if (hit_top_z > 0.05f) {
+        scan_top_z[idx] = std::max(scan_top_z[idx], hit_top_z);
+      }
     } else {
       scan_misses[idx] = 1;
     }
@@ -89,8 +99,9 @@ void LogOddsGrid::integrateScan(
 
   const int sx = static_cast<int>(std::floor((px - origin_x) / res));
   const int sy = static_cast<int>(std::floor((py - origin_y) / res));
-  std::vector<uint8_t> scan_hits(static_cast<size_t>(grid_size_ * grid_size_), 0);
-  std::vector<uint8_t> scan_misses(static_cast<size_t>(grid_size_ * grid_size_), 0);
+  std::fill(scan_hits_buf_.begin(), scan_hits_buf_.end(), 0);
+  std::fill(scan_misses_buf_.begin(), scan_misses_buf_.end(), 0);
+  std::fill(scan_top_buf_.begin(), scan_top_buf_.end(), 0.0f);
 
   for (size_t k = 0; k < scan.ranges.size(); ++k) {
     if (k < scan.valid.size() && !scan.valid[k]) {
@@ -106,17 +117,94 @@ void LogOddsGrid::integrateScan(
       pyaw + scan.angle_min + (static_cast<double>(k) + 0.5) * scan.angle_increment;
     const int gx = static_cast<int>(std::floor((px + ray_r * std::cos(az) - origin_x) / res));
     const int gy = static_cast<int>(std::floor((py + ray_r * std::sin(az) - origin_y) / res));
-    raycastCell(sx, sy, gx, gy, hit_end, scan_hits, scan_misses);
+    const float top_z = (k < scan.obstacle_tops_z.size() && std::isfinite(scan.obstacle_tops_z[k]))
+      ? scan.obstacle_tops_z[k]
+      : 0.0f;
+    raycastCell(
+      sx, sy, gx, gy, hit_end, top_z, scan_hits_buf_, scan_misses_buf_, scan_top_buf_);
   }
 
   for (size_t i = 0; i < log_odds_.size(); ++i) {
-    if (scan_hits[i]) {
+    if (scan_hits_buf_[i]) {
       log_odds_[i] = std::min(cfg.log_odds_max, log_odds_[i] + cfg.log_odds_hit);
-    } else if (scan_misses[i]) {
+      if (scan_top_buf_[i] > 0.05f) {
+        if (scan_top_buf_[i] >= 98.0f) {
+          obstacle_top_z_[i] = 99.0f;
+        } else if (obstacle_top_z_[i] <= terrain_z_[i] + 0.05f || obstacle_top_z_[i] >= 98.0f) {
+          obstacle_top_z_[i] = scan_top_buf_[i];
+        } else {
+          obstacle_top_z_[i] = 0.4f * scan_top_buf_[i] + 0.6f * obstacle_top_z_[i];
+        }
+      }
+    } else if (scan_misses_buf_[i]) {
       log_odds_[i] = std::max(cfg.log_odds_min, log_odds_[i] - cfg.log_odds_miss);
+      if (log_odds_[i] < cfg.log_odds_thresh * 0.5f) {
+        obstacle_top_z_[i] = terrain_z_[i];
+      }
     }
   }
   has_scan_ = true;
+}
+
+void LogOddsGrid::integrateDownwardTerrain(
+  const drone_interfaces::msg::TerrainStatus & terrain,
+  const GridConfig & cfg,
+  double drone_x,
+  double drone_y,
+  double drone_yaw,
+  double baro_z,
+  bool has_odom)
+{
+  if (!has_odom || !std::isfinite(terrain.terrain_z_m)) {
+    return;
+  }
+  ensureSize(cfg.grid_size);
+  const double res = std::max(0.05, cfg.resolution);
+  double origin_x = 0.0, origin_y = 0.0;
+  computeOrigin(cfg, drone_x, drone_y, has_odom, origin_x, origin_y);
+
+  const double cx = std::cos(drone_yaw), sy = std::sin(drone_yaw);
+  const float base_tz = std::clamp(terrain.terrain_z_m, 0.0f, 6.0f);
+  const double pitch_s = std::clamp(static_cast<double>(terrain.slope_pitch_rad), -0.28, 0.28);
+  const double roll_s = std::clamp(static_cast<double>(terrain.slope_roll_rad), -0.28, 0.28);
+
+  const int rad_cells = std::max(1, static_cast<int>(std::ceil(1.6 / res)));
+  const int gx0 = static_cast<int>(std::floor((drone_x - origin_x) / res));
+  const int gy0 = static_cast<int>(std::floor((drone_y - origin_y) / res));
+  for (int dy = -rad_cells; dy <= rad_cells; ++dy) {
+    for (int dx = -rad_cells; dx <= rad_cells; ++dx) {
+      const int gx = gx0 + dx;
+      const int gy = gy0 + dy;
+      if (gx < 0 || gx >= grid_size_ || gy < 0 || gy >= grid_size_) {
+        continue;
+      }
+      const double wx = origin_x + (gx + 0.5) * res - drone_x;
+      const double wy = origin_y + (gy + 0.5) * res - drone_y;
+      if (wx * wx + wy * wy > 2.56) {
+        continue;
+      }
+      const double body_f = cx * wx + sy * wy;
+      const double body_l = -sy * wx + cx * wy;
+      const float tz_local = static_cast<float>(
+        std::clamp(base_tz + body_f * std::tan(pitch_s) + body_l * std::tan(roll_s), -2.0, 15.0));
+      const size_t idx = static_cast<size_t>(gy * grid_size_ + gx);
+      terrain_z_[idx] = 0.35f * tz_local + 0.65f * terrain_z_[idx];
+
+      // Roof/pillar hold under belly when downward flow sees sudden drop in clearance
+      if (terrain.under_belly_clearance_m > 0.2f &&
+          terrain.under_belly_clearance_m < terrain.agl_m - 0.55f)
+      {
+        const float roof_z = static_cast<float>(
+          std::max<double>(tz_local, baro_z - terrain.under_belly_clearance_m));
+        if (obstacle_top_z_[idx] < 98.0f) {
+          obstacle_top_z_[idx] = std::max(obstacle_top_z_[idx], roof_z);
+        }
+      } else if (obstacle_top_z_[idx] < terrain_z_[idx]) {
+        obstacle_top_z_[idx] = terrain_z_[idx];
+      }
+    }
+  }
+  has_terrain_ = true;
 }
 
 void LogOddsGrid::buildGridAndMarkers(
@@ -127,7 +215,8 @@ void LogOddsGrid::buildGridAndMarkers(
   const drone_interfaces::msg::WorldObjects * world_objects,
   const builtin_interfaces::msg::Time & stamp,
   nav_msgs::msg::OccupancyGrid & occ,
-  visualization_msgs::msg::Marker & mk)
+  visualization_msgs::msg::Marker & mk,
+  drone_interfaces::msg::HeightMapGrid * height_map_out)
 {
   ensureSize(cfg.grid_size);
   const double res = std::max(0.05, cfg.resolution);
@@ -237,6 +326,29 @@ void LogOddsGrid::buildGridAndMarkers(
         mk.colors.push_back(col);
       }
     }
+  }
+
+  if (height_map_out != nullptr) {
+    height_map_out->info = occ.info;
+    height_map_out->terrain_z = terrain_z_;
+    // Dilate active obstacle top_z across the quadratic repulsion collar (~0.75*infl_r) so the planner can ramp up cleanly before hitting wall-grazing penalties
+    cv::Mat top_mat(grid_size_, grid_size_, CV_32F);
+    for (int y = 0; y < grid_size_; ++y) {
+      const uchar * frow = free_mask.ptr<uchar>(y);
+      float * trow = top_mat.ptr<float>(y);
+      for (int x = 0; x < grid_size_; ++x) {
+        const size_t idx = static_cast<size_t>(y * grid_size_ + x);
+        trow[x] = (frow[x] == 0) ? obstacle_top_z_[idx] : 0.0f;
+      }
+    }
+    const int rad_px = std::max(1, static_cast<int>(std::ceil((infl_r * 0.75) / res)));
+    cv::Mat kernel = cv::getStructuringElement(
+      cv::MORPH_ELLIPSE, cv::Size(2 * rad_px + 1, 2 * rad_px + 1));
+    cv::Mat top_dilated;
+    cv::dilate(top_mat, top_dilated, kernel);
+    height_map_out->obstacle_top_z.assign(
+      top_dilated.ptr<float>(),
+      top_dilated.ptr<float>() + static_cast<size_t>(grid_size_ * grid_size_));
   }
 }
 

@@ -27,6 +27,7 @@ find_package(tf2_geometry_msgs REQUIRED)
 # 1. Pure-C++ core library (shared by nodes, plugins, and unit tests)
 add_library(${PROJECT_NAME}_core SHARED
   src/core/mono_scan_builder.cpp
+  src/core/optical_flow_estimators.cpp
 )
 target_include_directories(${PROJECT_NAME}_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -63,8 +64,8 @@ pluginlib_export_plugin_description_file(vision_pkg plugins.xml)
 # 3. Composable component nodes + auto-generated standalone executables
 add_library(${PROJECT_NAME}_components SHARED
   src/nodes/detector_node.cpp
-  src/front_flow_node.cpp
-  src/downward_vision_node.cpp
+  src/nodes/front_flow_node.cpp
+  src/nodes/downward_vision_node.cpp
 )
 target_include_directories(${PROJECT_NAME}_components PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -111,7 +112,7 @@ target_link_libraries(camera_node PUBLIC
   ${sensor_msgs_TARGETS}
 )
 
-add_executable(obstacle_manager src/obstacle_manager.cpp)
+add_executable(obstacle_manager src/nodes/obstacle_manager.cpp)
 target_link_libraries(obstacle_manager PUBLIC
   rclcpp::rclcpp
   ${std_msgs_TARGETS}

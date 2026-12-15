@@ -27,14 +27,21 @@ Waypoint PursuitController::selectLookahead(
   }
   const auto & poses = path->poses;
   const auto & last_p = poses.back().pose.position;
-  if (std::hypot(last_p.x - goal.x, last_p.y - goal.y) > 3.2) {
+  const double d_last_to_goal = std::hypot(last_p.x - goal.x, last_p.y - goal.y);
+  const double d_cur_to_goal = std::hypot(goal.x - cx, goal.y - cy);
+  const double progress_dot =
+    (last_p.x - cx) * (goal.x - cx) + (last_p.y - cy) * (goal.y - cy);
+  // Accept paths ending near goal (<=3.2m) OR clamped onto the local grid boundary ahead toward goal
+  if (d_last_to_goal > 3.2 &&
+      (d_last_to_goal + 0.5 >= d_cur_to_goal || progress_dot <= 0.0))
+  {
     return goal;
   }
 
   const int local_cost = (grid != nullptr) ?
     static_cast<int>(drone_common::sampleGridCost(*grid, cx, cy, -1)) : -1;
-  const double active_lookahead = (local_cost >= 40) ?
-    std::min(lookahead_dist, 0.85) : lookahead_dist;
+  const double active_lookahead = (local_cost >= 25) ?
+    std::min(lookahead_dist, 0.95) : lookahead_dist;
 
   size_t closest_idx = 0;
   double best_d = std::hypot(poses[0].pose.position.x - cx, poses[0].pose.position.y - cy);
@@ -49,10 +56,13 @@ Waypoint PursuitController::selectLookahead(
   for (size_t i = closest_idx + 1; i < poses.size(); ++i) {
     const double d = std::hypot(poses[i].pose.position.x - cx, poses[i].pose.position.y - cy);
     if (d >= active_lookahead) {
-      return {poses[i].pose.position.x, poses[i].pose.position.y, goal.z};
+      const double dist_rem = std::hypot(last_p.x - cx, last_p.y - cy);
+      const double path_z = poses[i].pose.position.z;
+      const double target_z = (dist_rem < 2.2) ? goal.z : path_z;
+      return {poses[i].pose.position.x, poses[i].pose.position.y, target_z};
     }
   }
-  return {last_p.x, last_p.y, goal.z};
+  return {last_p.x, last_p.y, (d_last_to_goal > 3.2) ? last_p.z : goal.z};
 }
 
 bool PursuitController::flyToward(
@@ -68,7 +78,7 @@ bool PursuitController::flyToward(
 {
   const double cx_err = carrot.x - cx;
   const double cy_err = carrot.y - cy;
-  const double cz_err = final_goal.z - cz;
+  const double cz_err = carrot.z - cz;
   const double carrot_dist = std::hypot(cx_err, cy_err);
 
   cmd.twist.linear.z = std::clamp(params.kp * cz_err, -params.max_speed, params.max_speed);
@@ -113,7 +123,7 @@ bool PursuitController::flyToward(
   }
 
   return std::hypot(final_goal.x - cx, final_goal.y - cy) < tolerance &&
-         std::abs(final_goal.z - cz) < tolerance;
+         std::abs(final_goal.z - cz) < std::max(tolerance, 0.65);
 }
 
 double PursuitController::slewStep(double target, double max_dv, double & prev)

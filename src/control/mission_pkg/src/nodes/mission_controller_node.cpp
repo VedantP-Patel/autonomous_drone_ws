@@ -40,10 +40,12 @@ MissionControllerNode::MissionControllerNode(const rclcpp::NodeOptions & options
   declare_parameter("freeze_timeout", 0.5);
   declare_parameter("hover_timeout", 1.0);
   declare_parameter("emergency_timeout", 3.0);
-  declare_parameter("safety_bubble_cost", 65.0);
-  declare_parameter("safety_repulsion_gain", 0.75);
-  declare_parameter("min_scan_brake_dist", 0.75);
-  declare_parameter("min_scan_slow_dist", 1.15);
+  declare_parameter("safety_bubble_cost", 40.0);
+  declare_parameter("safety_repulsion_gain", 1.00);
+  declare_parameter("min_scan_brake_dist", 0.85);
+  declare_parameter("min_scan_slow_dist", 1.65);
+  declare_parameter("desired_agl_m", 2.5);
+  declare_parameter("min_agl_m", 0.95);
   declare_parameter("waypoints_x", std::vector<double>{10.5, -10.5, 10.5, 0.0});
   declare_parameter("waypoints_y", std::vector<double>{10.5, 10.5, -10.5, 0.0});
   declare_parameter("waypoints_z", std::vector<double>{2.5, 2.5, 2.5, 2.5});
@@ -193,6 +195,18 @@ CallbackReturn MissionControllerNode::on_configure(const rclcpp_lifecycle::State
     });
   land_detected_sub_ = create_subscription<std_msgs::msg::Bool>(
     "/land_detected", 10, [this](const std_msgs::msg::Bool & msg) {fcu_land_detected_ = msg.data;});
+  terrain_sub_ = create_subscription<drone_interfaces::msg::TerrainStatus>(
+    "/terrain_agl", 10, [this](const drone_interfaces::msg::TerrainStatus & msg) {
+      latest_terrain_ = msg;
+      last_terrain_time_ = this->now();
+      has_terrain_ = true;
+    });
+  terrain_cue_sub_ = create_subscription<geometry_msgs::msg::Vector3Stamped>(
+    "/front_terrain_cue", 10, [this](const geometry_msgs::msg::Vector3Stamped & msg) {
+      latest_cue_ = msg;
+      last_cue_time_ = this->now();
+      has_cue_ = true;
+    });
 
   return CallbackReturn::SUCCESS;
 }
@@ -239,6 +253,8 @@ CallbackReturn MissionControllerNode::on_cleanup(const rclcpp_lifecycle::State &
   scan_sub_.reset();
   landing_target_sub_.reset();
   land_detected_sub_.reset();
+  terrain_sub_.reset();
+  terrain_cue_sub_.reset();
   cmd_pub_.reset();
   mission_wp_pub_.reset();
   state_pub_.reset();
@@ -436,6 +452,16 @@ void MissionControllerNode::controlLoop()
   const bool flow_fresh = has_flow_ && (now() - last_flow_time_).seconds() < 0.8;
   const bool grid_fresh = latest_grid_ && (now() - last_grid_time_).seconds() <= 1.5;
   const bool scan_fresh = latest_scan_ && (now() - last_scan_time_).seconds() <= 0.8;
+  const bool terrain_fresh = has_terrain_ && (now() - last_terrain_time_).seconds() < 1.0;
+  const bool cue_fresh = has_cue_ && (now() - last_cue_time_).seconds() < 0.8;
+  const double desired_agl = get_parameter("desired_agl_m").as_double();
+  const double min_agl = get_parameter("min_agl_m").as_double();
+  const double ahead_slope = (cue_fresh && latest_cue_.vector.z >= 0.25) ?
+    latest_cue_.vector.x : 0.0;
+  const double floor_ttc = (cue_fresh && latest_cue_.vector.z >= 0.25) ?
+    latest_cue_.vector.y : 20.0;
+  const drone_interfaces::msg::TerrainStatus * terrain_ptr =
+    terrain_fresh ? &latest_terrain_ : nullptr;
   const bool flow_urgent = flow_fresh && latest_flow_.obstacle_looming &&
     latest_flow_.center_ttc < 0.90f;
 
@@ -505,10 +531,13 @@ void MissionControllerNode::controlLoop()
             effective_goal = {last_p.x, last_p.y, goal.z};
           }
         }
-        const Waypoint carrot = PursuitController::selectLookahead(
+        Waypoint carrot = PursuitController::selectLookahead(
           path_fresh ? latest_path_.get() : nullptr,
           grid_fresh ? latest_grid_.get() : nullptr,
           current_x_, current_y_, goal, params.lookahead_dist);
+        carrot.z = TerrainFollower::computeTargetWorldZ(
+          carrot.z, current_z_, terrain_ptr, ahead_slope, prev_cmd_vx_, desired_agl, min_agl);
+        effective_goal.z = std::max(effective_goal.z, carrot.z);
         if (PursuitController::flyToward(
             carrot, effective_goal, current_x_, current_y_, current_z_, current_yaw_,
             params.waypoint_tolerance, params, cmd))
@@ -594,10 +623,12 @@ void MissionControllerNode::controlLoop()
       break;
     }
     case MissionState::RETURN_HOME: {
-      const Waypoint carrot = PursuitController::selectLookahead(
+      Waypoint carrot = PursuitController::selectLookahead(
         path_fresh ? latest_path_.get() : nullptr,
         grid_fresh ? latest_grid_.get() : nullptr,
         current_x_, current_y_, home_, params.lookahead_dist);
+      carrot.z = TerrainFollower::computeTargetWorldZ(
+        carrot.z, current_z_, terrain_ptr, ahead_slope, prev_cmd_vx_, desired_agl, min_agl);
       if (PursuitController::flyToward(
           carrot, home_, current_x_, current_y_, current_z_, current_yaw_,
           params.home_tolerance, params, cmd))
@@ -614,7 +645,9 @@ void MissionControllerNode::controlLoop()
         cmd.twist.linear.x = std::clamp(0.8 * landing_target_.point.x, -0.6, 0.6);
         cmd.twist.linear.y = std::clamp(0.8 * landing_target_.point.y, -0.6, 0.6);
       }
-      cmd.twist.linear.z = std::clamp(params.kp * error_z, -params.max_speed, -0.25);
+      const double max_descent = (terrain_ptr && !terrain_ptr->safe_to_land &&
+        terrain_ptr->agl_m > 0.6f && !has_landing_target_) ? -0.40 : -params.max_speed;
+      cmd.twist.linear.z = std::clamp(params.kp * error_z, max_descent, -0.25);
       if (failsafe_land_) {
         current_z_ += cmd.twist.linear.z * 0.05;
       }
@@ -639,6 +672,7 @@ void MissionControllerNode::controlLoop()
       scan_fresh ? latest_scan_.get() : nullptr,
       latest_flow_, flow_fresh, current_x_, current_y_, current_yaw_,
       readSafetyConfig(params.max_speed));
+    TerrainFollower::enforceFloorGuard(cmd, terrain_ptr, floor_ttc, min_agl, params.max_speed);
   }
 
   const double max_dv = std::max(params.max_accel, params.max_speed * 2.5) * 0.05;

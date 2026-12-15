@@ -24,7 +24,9 @@ from drone_interfaces.msg import (
     Detection,
     Detections,
     FlowStatus,
+    HeightMapGrid,
     MonoScan,
+    TerrainStatus,
     TrackedObjects,
     WorldObjects,
 )
@@ -88,6 +90,8 @@ class SimTestHarness(Node):
         self.create_subscription(PoseStamped, '/mavros/vision_pose/pose', self._cb_mav_vp, 10)
         self.create_subscription(LaserScan, '/mavros/obstacle/send', self._cb_mav_obs, 10)
         self.create_subscription(Bool, '/land_detected', self._cb_land_det, 10)
+        self.create_subscription(HeightMapGrid, '/height_map', self._cb_height_map, 10)
+        self.create_subscription(TerrainStatus, '/terrain_agl', self._cb_terrain, 10)
 
     def reset_observations(self):
         self.tracked = None
@@ -113,6 +117,8 @@ class SimTestHarness(Node):
         self.mav_vp = None
         self.mav_obs = None
         self.land_detected = None
+        self.height_map = None
+        self.terrain_status = None
 
     def _cb_tracked(self, msg):
         if msg.objects:
@@ -161,6 +167,12 @@ class SimTestHarness(Node):
 
     def _cb_vis_odom(self, msg):
         self.last_vis_odom = msg
+
+    def _cb_height_map(self, msg):
+        self.height_map = msg
+
+    def _cb_terrain(self, msg):
+        self.terrain_status = msg
 
     def _cb_detections(self, msg):
         if msg.detections:
@@ -970,8 +982,52 @@ def run_suite() -> int:
         check('Test 12c: Rangefinder Flow Scaling, 0.3px Deadband & Async Sunlit Wall Detection',
               vo_range_ok and vo_deadband_ok and sunlit_wall_ok,
               f'range={vo_range_ok} deadband={vo_deadband_ok} sunlit_wall={sunlit_wall_ok}')
+        check('Test 13a: Downward TerrainStatus (/terrain_agl) Published',
+              node.terrain_status is not None and abs(node.terrain_status.agl_m - 4.0) < 0.2,
+              f'agl={node.terrain_status.agl_m:.2f}m' if node.terrain_status else 'none')
     finally:
         stop_procs(v9_procs)
+
+    # Phase I: 2.5D HeightMapGrid & 3D LazyThetaStar Climb Path (Test 13b)
+    node.reset_observations()
+    hm_procs = [
+        subprocess.Popen(['ros2', 'run', 'world_model_pkg', 'occupancy_manager'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+        subprocess.Popen([
+            'ros2', 'run', 'planning_pkg', 'path_planner',
+            '--ros-args', '-p', 'planner_plugin:=planning_pkg::LazyThetaStarPlanner',
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+    ]
+    try:
+        wait_for_subs(node, [node.odom_pub, node.mono_scan_pub, node.wp_pub])
+        odom_hm = Odometry()
+        odom_hm.header.frame_id = 'odom'
+        odom_hm.pose.pose.position.x = -2.0
+        odom_hm.pose.pose.position.y = 0.0
+        odom_hm.pose.pose.position.z = 2.5
+        odom_hm.pose.pose.orientation.w = 1.0
+        wp_hm = Point(x=4.0, y=0.0, z=2.5)
+        low_wall = MonoScan()
+        low_wall.header.frame_id = 'base_link'
+        low_wall.angle_min = -1.45
+        low_wall.angle_increment = 2.90 / 30.0
+        low_wall.range_max = 8.0
+        low_wall.ranges = [3.5] * 30
+        low_wall.valid = [True] * 30
+        low_wall.obstacle_tops_z = [2.0] * 30
+        node.planned_path = None
+        for _ in range(12):
+            odom_hm.header.stamp = node.get_clock().now().to_msg()
+            low_wall.header.stamp = odom_hm.header.stamp
+            node.odom_pub.publish(odom_hm)
+            node.wp_pub.publish(wp_hm)
+            node.mono_scan_pub.publish(low_wall)
+            spin_for(node, 0.12)
+        climb_z_max = max((p.pose.position.z for p in node.planned_path.poses), default=0.0) if node.planned_path else 0.0
+        check('Test 13b: HeightMapGrid & 3D LazyThetaStar Climb Path',
+              node.height_map is not None and climb_z_max >= 3.0,
+              f'hm={node.height_map is not None} max_z={climb_z_max:.2f}m')
+    finally:
+        stop_procs(hm_procs)
 
     node.destroy_node()
     rclpy.shutdown()

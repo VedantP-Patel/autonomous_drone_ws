@@ -1,11 +1,17 @@
 path_planner:
   ros__parameters:
     auto_start: true
-    planner_plugin: "planning_pkg::EsdfAStarPlanner"
+    planner_plugin: "planning_pkg::LazyThetaStarPlanner"
     lethal_cost_threshold: 95
-    los_cost_threshold: 58
-    replan_cost_threshold: 72
+    los_cost_threshold: 35
+    replan_cost_threshold: 50
     lookahead_distance: 1.45
     replan_improvement_ratio: 0.88
-    esdf_weight: 0.18
+    esdf_weight: 0.28
+    esdf_quad_weight: 36.0
+    climb_weight: 4.5
+    max_climb_agl: 6.0
+    desired_agl: 2.5
+    min_agl: 1.1
+    vertical_clearance: 1.25
     pose_topic: "/odom"

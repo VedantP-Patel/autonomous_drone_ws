@@ -65,6 +65,28 @@
       </link>
     </model>
 
+    <!-- Textured Undulating Corridor Hills & Ramps (0.0m..2.2m; level at pad, corners, and #9) -->
+    <model name="terrain_hills">
+      <static>true</static>
+      <pose>0 0 0.015 0 0 0</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry>
+            <mesh>
+              <uri>meshes/arena7575_hills_col.stl</uri>
+            </mesh>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <mesh>
+              <uri>meshes/arena7575_hills.obj</uri>
+            </mesh>
+          </geometry>
+        </visual>
+      </link>
+    </model>
+
     <!-- Custom CAD Arena (arena7575.STL: 75000x75000x20010 mm -> 75x75x20.01 m; center corridor at (0,0)) -->
     <model name="custom_arena">
       <static>true</static>

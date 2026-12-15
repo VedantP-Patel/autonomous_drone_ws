@@ -28,6 +28,7 @@ target_include_directories(${PROJECT_NAME}_core PUBLIC
 )
 target_link_libraries(${PROJECT_NAME}_core PUBLIC
   drone_common::drone_common
+  ${drone_interfaces_TARGETS}
   ${geometry_msgs_TARGETS}
   ${nav_msgs_TARGETS}
 )
@@ -35,6 +36,7 @@ target_link_libraries(${PROJECT_NAME}_core PUBLIC
 # pluginlib backend library (NEVER linked directly by PathPlannerNode; loaded via ClassLoader)
 add_library(${PROJECT_NAME}_plugins SHARED
   src/plugins/esdf_astar_planner.cpp
+  src/plugins/lazy_theta_star_planner.cpp
 )
 target_include_directories(${PROJECT_NAME}_plugins PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -43,6 +45,7 @@ target_include_directories(${PROJECT_NAME}_plugins PUBLIC
 target_link_libraries(${PROJECT_NAME}_plugins PUBLIC
   ${PROJECT_NAME}_core
   drone_common::drone_common
+  ${drone_interfaces_TARGETS}
   ${geometry_msgs_TARGETS}
   ${nav_msgs_TARGETS}
   pluginlib::pluginlib

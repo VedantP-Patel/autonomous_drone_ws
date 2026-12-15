@@ -13,7 +13,9 @@
 #include "sensor_msgs/msg/imu.hpp"
 #include "tf2/LinearMath/Matrix3x3.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
+#include "drone_interfaces/msg/terrain_status.hpp"
 #include "drone_interfaces/msg/tracked_objects.hpp"
+#include "geometry_msgs/msg/vector3_stamped.hpp"
 
 struct HeightHistory {
   double height;
@@ -45,6 +47,24 @@ public:
       "/odom", sensor_qos, [this](const nav_msgs::msg::Odometry & msg) {
         drone_z_ = std::max(0.0, msg.pose.pose.position.z);
         has_odom_ = true;
+      });
+
+    terrain_sub_ = this->create_subscription<drone_interfaces::msg::TerrainStatus>(
+      "/terrain_agl", 10, [this](const drone_interfaces::msg::TerrainStatus & msg) {
+        if (std::isfinite(msg.agl_m) && msg.agl_m > 0.2f) {
+          agl_m_ = msg.agl_m;
+          last_agl_time_ = this->now();
+          has_agl_ = true;
+        }
+      });
+
+    terrain_cue_sub_ = this->create_subscription<geometry_msgs::msg::Vector3Stamped>(
+      "/front_terrain_cue", 10, [this](const geometry_msgs::msg::Vector3Stamped & msg) {
+        if (std::isfinite(msg.vector.x) && msg.vector.z >= 0.25) {
+          ground_pitch_rad_ = std::clamp(msg.vector.x, -0.45, 0.45);
+          last_slope_time_ = this->now();
+          has_slope_ = true;
+        }
       });
 
     imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
@@ -102,14 +122,17 @@ private:
       if (obj.height > 0) {
         if (obj.label == "wall") {
           const double y_bot = static_cast<double>(obj.y + obj.height);
-          const double z_val = has_odom_ ? drone_z_ : 0.0;
+          const bool agl_fresh = has_agl_ && (now - last_agl_time_).seconds() < 1.0;
+          const bool slope_fresh = has_slope_ && (now - last_slope_time_).seconds() < 0.8;
+          const double z_val = has_odom_ ? (agl_fresh ? agl_m_ : drone_z_) : 0.0;
           const double p_val = has_imu_ ? pitch_rad_ : 0.0;
+          const double gp_val = slope_fresh ? ground_pitch_rad_ : 0.0;
           if (y_bot >= img_h - 14) {
             distance = drone_common::clippedWallDistance(
               y_bot, obj.height, wall_k, z_val, p_val, cx, cy, fy, min_distance, 25.0, cam_ptr);
-          } else if (has_odom_ && drone_z_ > 0.45) {
+          } else if (has_odom_ && z_val > 0.45) {
             distance = drone_common::floorContactDistance(
-              y_bot, horizon_y, z_val, p_val, cx, cy, fy, min_distance, 25.0, cam_ptr);
+              y_bot, horizon_y, z_val, p_val, cx, cy, fy, min_distance, 25.0, cam_ptr, gp_val);
           } else {
             distance = std::max(min_distance, wall_k / static_cast<double>(obj.height));
           }
@@ -164,15 +187,23 @@ private:
 
   rclcpp::Subscription<drone_interfaces::msg::TrackedObjects>::SharedPtr tracked_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+  rclcpp::Subscription<drone_interfaces::msg::TerrainStatus>::SharedPtr terrain_sub_;
+  rclcpp::Subscription<geometry_msgs::msg::Vector3Stamped>::SharedPtr terrain_cue_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr cam_info_sub_;
   rclcpp::Publisher<drone_interfaces::msg::TrackedObjects>::SharedPtr enriched_pub_;
   std::unordered_map<int32_t, HeightHistory> prev_heights_;
 
   image_geometry::PinholeCameraModel cam_model_;
+  rclcpp::Time last_agl_time_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time last_slope_time_{0, 0, RCL_ROS_TIME};
   double drone_z_ = 2.0;
+  double agl_m_ = 2.0;
+  double ground_pitch_rad_ = 0.0;
   double pitch_rad_ = 0.0;
   bool has_odom_ = false;
+  bool has_agl_ = false;
+  bool has_slope_ = false;
   bool has_imu_ = false;
 };
 

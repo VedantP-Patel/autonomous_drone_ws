@@ -15,10 +15,12 @@ mission_controller:
     freeze_timeout: 0.5
     hover_timeout: 1.0
     emergency_timeout: 3.0
-    safety_bubble_cost: 65.0
-    safety_repulsion_gain: 0.75
+    safety_bubble_cost: 60.0
+    safety_repulsion_gain: 0.90
     min_scan_brake_dist: 0.85
-    min_scan_slow_dist: 1.65
+    min_scan_slow_dist: 1.55
+    desired_agl_m: 2.5
+    min_agl_m: 1.05
     # Corner tour on 75m x 75m arena7575:
     # 0: NW (-33, +32) -> 1: SE (+31, -32) [opposite corners]
     # 2: NE (+31, +32) [adjacent corner, pole side] -> 3: SW (-33, -32) [opposite corner]

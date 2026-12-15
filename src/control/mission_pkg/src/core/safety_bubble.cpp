@@ -132,17 +132,27 @@ void SafetyBubble::apply(
     const double nx = rep_wx / r_norm;
     const double ny = rep_wy / r_norm;
     const double v_outward = vx_w * nx + vy_w * ny;
-    const double allow_inward = (local_cost >= 90) ?
+    const double allow_inward = (local_cost >= 75) ?
       0.0 :
-      0.45 * (100.0 - static_cast<double>(local_cost)) /
+      0.35 * (100.0 - static_cast<double>(local_cost)) /
       std::max(1.0, 100.0 - cfg.safety_bubble_cost);
     if (v_outward < -allow_inward) {
       const double corr = -allow_inward - v_outward;
       vx_w += corr * nx;
       vy_w += corr * ny;
     }
-    vx_w += rep_wx;
-    vy_w += rep_wy;
+    // Gentle tangential wall-slide aligned with forward velocity avoids wall grazing/oscillation
+    double tx = -ny;
+    double ty = nx;
+    if (vx_w * tx + vy_w * ty < 0.0) {
+      tx = -tx;
+      ty = -ty;
+    }
+    const double slide_mag = 0.25 * std::clamp(
+      (static_cast<double>(local_cost) - cfg.safety_bubble_cost) /
+      std::max(1.0, 100.0 - cfg.safety_bubble_cost), 0.0, 1.0);
+    vx_w += rep_wx + slide_mag * tx;
+    vy_w += rep_wy + slide_mag * ty;
   }
 
   if (grid != nullptr && r_norm > 1e-4) {

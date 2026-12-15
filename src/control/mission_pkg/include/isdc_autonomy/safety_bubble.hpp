@@ -14,10 +14,10 @@ namespace isdc_autonomy
 
 struct SafetyBubbleConfig
 {
-  double safety_bubble_cost = 65.0;
-  double safety_repulsion_gain = 0.75;
-  double min_scan_brake_dist = 0.75;
-  double min_scan_slow_dist = 1.15;
+  double safety_bubble_cost = 40.0;
+  double safety_repulsion_gain = 1.00;
+  double min_scan_brake_dist = 0.85;
+  double min_scan_slow_dist = 1.65;
   double max_speed = 1.5;
 };
 

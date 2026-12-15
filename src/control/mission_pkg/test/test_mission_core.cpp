@@ -8,6 +8,7 @@
 #include "isdc_autonomy/failsafe_monitor.hpp"
 #include "isdc_autonomy/pursuit_controller.hpp"
 #include "isdc_autonomy/safety_bubble.hpp"
+#include "isdc_autonomy/terrain_follower.hpp"
 
 TEST(MissionCoreTest, WatchdogAndBatteryPriorityHierarchy)
 {
@@ -70,6 +71,43 @@ TEST(MissionCoreTest, PursuitControllerYawGateAndConvergence)
   // Within tolerance at goal -> returns reached=true
   EXPECT_TRUE(
     isdc_autonomy::PursuitController::flyToward(goal, goal, 4.9, 0.0, 2.0, 0.0, 0.35, params, cmd));
+}
+
+TEST(MissionCoreTest, TerrainFollowerHoldsRoofAndGuardsMinAgl)
+{
+  drone_interfaces::msg::TerrainStatus terrain;
+  terrain.agl_m = 2.6f;
+  terrain.terrain_z_m = 1.5f;
+  terrain.under_belly_clearance_m = 0.8f;  // Rooftop directly beneath drone belly
+  terrain.confidence = 0.8f;
+
+  // Target world Z must reflect raised hill (1.5 + 2.5 = 4.0) and belly roof safety
+  const double z_cmd = isdc_autonomy::TerrainFollower::computeTargetWorldZ(
+    2.5, 4.0, &terrain, 0.20, 1.5, 2.5, 1.0);
+  EXPECT_GE(z_cmd, 4.0);
+
+  // Enforces floor guard
+  // Wait: keep existing TerrainFollower test intact, also verify clamped long-range lookahead
+  nav_msgs::msg::Path clamped_path;
+  geometry_msgs::msg::PoseStamped ps0, ps1, ps2;
+  ps0.pose.position.x = -32.0; ps0.pose.position.y = -30.0; ps0.pose.position.z = 2.5;
+  ps1.pose.position.x = -16.0; ps1.pose.position.y = -14.0; ps1.pose.position.z = 2.5;
+  ps2.pose.position.x = -20.0; ps2.pose.position.y = 8.0; ps2.pose.position.z = 2.5;
+  clamped_path.poses = {ps0, ps1, ps2};
+  const isdc_autonomy::Waypoint long_goal{-33.0, 32.0, 2.5};
+  const auto carrot = isdc_autonomy::PursuitController::selectLookahead(
+    &clamped_path, nullptr, -32.0, -30.0, long_goal, 1.85);
+  EXPECT_NEAR(carrot.x, -16.0, 1e-6);
+  EXPECT_NEAR(carrot.y, -14.0, 1e-6);
+
+  // Enforce climb if AGL dips below min_agl
+  terrain.agl_m = 0.55f;
+  geometry_msgs::msg::TwistStamped cmd;
+  cmd.twist.linear.x = 1.5;
+  cmd.twist.linear.z = -0.3;
+  isdc_autonomy::TerrainFollower::enforceFloorGuard(cmd, &terrain, 0.8, 1.0, 2.5);
+  EXPECT_GT(cmd.twist.linear.z, 0.25);
+  EXPECT_LT(cmd.twist.linear.x, 1.5);
 }
 
 int main(int argc, char ** argv)

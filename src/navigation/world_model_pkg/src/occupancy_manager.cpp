@@ -17,7 +17,9 @@
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
 #include "drone_common/lifecycle_helpers.hpp"
+#include "drone_interfaces/msg/height_map_grid.hpp"
 #include "drone_interfaces/msg/mono_scan.hpp"
+#include "drone_interfaces/msg/terrain_status.hpp"
 #include "drone_interfaces/msg/world_objects.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
 #include "nav_msgs/msg/odometry.hpp"
@@ -51,8 +53,8 @@ public:
     declare_parameter("grid_size", 120);
     declare_parameter("resolution", 0.25);
     declare_parameter("world_fixed", true);
-    declare_parameter("robot_radius", 0.55);
-    declare_parameter("inflation_radius", 1.45);
+    declare_parameter("robot_radius", 0.80);
+    declare_parameter("inflation_radius", 2.40);
     declare_parameter("high_threat_threshold", 0.5);
     declare_parameter("log_odds_hit", 0.42);
     declare_parameter("log_odds_miss", 0.45);
@@ -86,6 +88,7 @@ protected:
       [this](const nav_msgs::msg::Odometry & msg) {
         drone_x_ = msg.pose.pose.position.x;
         drone_y_ = msg.pose.pose.position.y;
+        drone_z_ = msg.pose.pose.position.z;
         drone_yaw_ = tf2::getYaw(msg.pose.pose.orientation);
         has_odom_ = true;
         const rclcpp::Time ts = (msg.header.stamp.sec == 0 && msg.header.stamp.nanosec == 0) ?
@@ -95,10 +98,19 @@ protected:
           pose_history_.pop_front();
         }
       });
+    terrain_sub_ = create_subscription<drone_interfaces::msg::TerrainStatus>(
+      "/terrain_agl", 10,
+      [this](const drone_interfaces::msg::TerrainStatus & msg) {
+        if (has_odom_) {
+          grid_.integrateDownwardTerrain(
+            msg, readConfig(), drone_x_, drone_y_, drone_yaw_, drone_z_, has_odom_);
+        }
+      });
 
     grid_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("/occupancy_grid", 10);
     marker_pub_ = create_publisher<visualization_msgs::msg::Marker>("/occupancy_markers", 10);
-    RCLCPP_INFO(get_logger(), "OccupancyManager configured (LogOddsGrid + /diagnostics)");
+    height_pub_ = create_publisher<drone_interfaces::msg::HeightMapGrid>("/height_map", 10);
+    RCLCPP_INFO(get_logger(), "OccupancyManager configured (2.5D LogOddsGrid + ESDF + /height_map)");
     return CallbackReturn::SUCCESS;
   }
 
@@ -106,6 +118,7 @@ protected:
   {
     grid_pub_->on_activate();
     marker_pub_->on_activate();
+    height_pub_->on_activate();
     timer_ = create_timer(200ms, std::bind(&OccupancyManager::publishGrid, this));
     return CallbackReturn::SUCCESS;
   }
@@ -118,6 +131,7 @@ protected:
     }
     grid_pub_->on_deactivate();
     marker_pub_->on_deactivate();
+    height_pub_->on_deactivate();
     return CallbackReturn::SUCCESS;
   }
 
@@ -130,8 +144,10 @@ protected:
     scan_sub_.reset();
     world_sub_.reset();
     odom_sub_.reset();
+    terrain_sub_.reset();
     grid_pub_.reset();
     marker_pub_.reset();
+    height_pub_.reset();
     return CallbackReturn::SUCCESS;
   }
 
@@ -201,17 +217,21 @@ private:
 
   void publishGrid()
   {
-    if ((!latest_world_ && !grid_.hasScan()) || !grid_pub_->is_activated()) {
+    if ((!latest_world_ && !grid_.hasScan() && !grid_.hasTerrain()) || !grid_pub_->is_activated()) {
       return;
     }
     nav_msgs::msg::OccupancyGrid occ;
     visualization_msgs::msg::Marker mk;
+    drone_interfaces::msg::HeightMapGrid hm;
     grid_.buildGridAndMarkers(
       readConfig(), drone_x_, drone_y_, has_odom_, latest_world_.get(),
-      this->now(), occ, mk);
+      this->now(), occ, mk, &hm);
     grid_pub_->publish(occ);
     if (marker_pub_->is_activated()) {
       marker_pub_->publish(mk);
+    }
+    if (height_pub_->is_activated()) {
+      height_pub_->publish(hm);
     }
     diag_->tick();
   }
@@ -222,14 +242,17 @@ private:
   rclcpp::Subscription<drone_interfaces::msg::MonoScan>::SharedPtr scan_sub_;
   rclcpp::Subscription<drone_interfaces::msg::WorldObjects>::SharedPtr world_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+  rclcpp::Subscription<drone_interfaces::msg::TerrainStatus>::SharedPtr terrain_sub_;
   rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::OccupancyGrid>::SharedPtr grid_pub_;
   rclcpp_lifecycle::LifecyclePublisher<visualization_msgs::msg::Marker>::SharedPtr marker_pub_;
+  rclcpp_lifecycle::LifecyclePublisher<drone_interfaces::msg::HeightMapGrid>::SharedPtr height_pub_;
   rclcpp::TimerBase::SharedPtr timer_;
 
   drone_interfaces::msg::WorldObjects::SharedPtr latest_world_;
   std::deque<PoseSample> pose_history_;
   double drone_x_ = 0.0;
   double drone_y_ = 0.0;
+  double drone_z_ = 0.0;
   double drone_yaw_ = 0.0;
   bool has_odom_ = false;
 };

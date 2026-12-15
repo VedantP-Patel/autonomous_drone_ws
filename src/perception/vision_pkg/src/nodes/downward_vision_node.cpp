@@ -22,6 +22,8 @@
 #include "sensor_msgs/msg/range.hpp"
 #include "tf2/utils.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
+#include "drone_interfaces/msg/terrain_status.hpp"
+#include "vision_pkg/optical_flow_estimators.hpp"
 
 namespace {
 double median_val(std::vector<double> & v) {
@@ -80,6 +82,23 @@ public:
         // Barometer / EKF2 altitude (zero LiDAR)
         baro_z_ = std::max(0.0, msg.pose.pose.position.z);
         yaw_ = tf2::getYaw(msg.pose.pose.orientation);
+        const rclcpp::Time stamp = (msg.header.stamp.sec == 0 && msg.header.stamp.nanosec == 0)
+          ? this->now()
+          : rclcpp::Time(msg.header.stamp);
+        if (std::hypot(msg.twist.twist.linear.x, msg.twist.twist.linear.y) > 0.05) {
+          vx_world_ = msg.twist.twist.linear.x;
+          vy_world_ = msg.twist.twist.linear.y;
+        } else if (has_odom_hist_) {
+          const double dt_o = (stamp - last_odom_time_).seconds();
+          if (dt_o > 0.01 && dt_o < 0.5) {
+            vx_world_ = (msg.pose.pose.position.x - prev_odom_x_) / dt_o;
+            vy_world_ = (msg.pose.pose.position.y - prev_odom_y_) / dt_o;
+          }
+        }
+        prev_odom_x_ = msg.pose.pose.position.x;
+        prev_odom_y_ = msg.pose.pose.position.y;
+        last_odom_time_ = stamp;
+        has_odom_hist_ = true;
       });
 
     imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
@@ -101,10 +120,11 @@ public:
 
     vis_odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>("/visual_odom", 10);
     landing_pub_ = this->create_publisher<geometry_msgs::msg::PointStamped>("/landing_target", 10);
+    terrain_pub_ = this->create_publisher<drone_interfaces::msg::TerrainStatus>("/terrain_agl", 10);
 
     RCLCPP_INFO(
       this->get_logger(),
-      "DownwardVisionNode started (barometer/rangefinder-scaled flow + ArUco ID=%ld) on %s",
+      "DownwardVisionNode started (4-quadrant AGL + flow + ArUco ID=%ld) on %s",
       this->get_parameter("marker_id").as_int(), topic.c_str());
   }
 
@@ -225,12 +245,41 @@ private:
       cv::calcOpticalFlowPyrLK(prev_gray_, gray, prev_pts, next_pts, status, err, cv::Size(17, 17), 3);
 
       std::vector<double> dus, dvs;
+      std::vector<FlowSample> agl_samples;
+      dus.reserve(prev_pts.size());
+      dvs.reserve(prev_pts.size());
+      agl_samples.reserve(prev_pts.size());
       for (size_t i = 0; i < prev_pts.size(); ++i) {
         if (status[i] && err[i] < 15.0f) {
-          dus.push_back(next_pts[i].x - prev_pts[i].x);
-          dvs.push_back(next_pts[i].y - prev_pts[i].y);
+          const double du_raw = next_pts[i].x - prev_pts[i].x;
+          const double dv_raw = next_pts[i].y - prev_pts[i].y;
+          dus.push_back(du_raw);
+          dvs.push_back(dv_raw);
+          agl_samples.push_back({
+            prev_pts[i].x, prev_pts[i].y,
+            du_raw + gyro_x_ * fx * dt,
+            dv_raw + gyro_y_ * fy * dt});
         }
       }
+
+      const bool fresh_aruco = has_aruco_alt_ && ((stamp - last_aruco_time_).seconds() < 0.6);
+      const bool fresh_range = has_range_ && ((this->now() - last_range_time_).seconds() < 0.5);
+      const auto agl_out = agl_estimator_.update(
+        agl_samples, vx_world_, vy_world_, baro_z_, dt, fx, fy,
+        static_cast<double>(gray.cols), static_cast<double>(gray.rows),
+        fresh_range, range_z_, fresh_aruco, last_aruco_alt_);
+
+      drone_interfaces::msg::TerrainStatus terrain_msg;
+      terrain_msg.header.stamp = stamp;
+      terrain_msg.header.frame_id = "base_link";
+      terrain_msg.agl_m = static_cast<float>(agl_out.agl_m);
+      terrain_msg.terrain_z_m = static_cast<float>(agl_out.terrain_z_m);
+      terrain_msg.slope_pitch_rad = static_cast<float>(agl_out.slope_pitch_rad);
+      terrain_msg.slope_roll_rad = static_cast<float>(agl_out.slope_roll_rad);
+      terrain_msg.under_belly_clearance_m = static_cast<float>(agl_out.under_belly_clearance_m);
+      terrain_msg.safe_to_land = agl_out.safe_to_land;
+      terrain_msg.confidence = static_cast<float>(agl_out.confidence);
+      terrain_pub_->publish(terrain_msg);
 
       if (dus.size() >= 4) {
         const double raw_du_med = median_val(dus);
@@ -253,9 +302,7 @@ private:
         const double gated_du = (std::abs(du_med) < 0.30) ? 0.0 : du_med;
         const double gated_dv = (std::abs(dv_med) < 0.30) ? 0.0 : dv_med;
 
-        const bool fresh_aruco = has_aruco_alt_ && ((stamp - last_aruco_time_).seconds() < 0.6);
-        const bool fresh_range = has_range_ && ((this->now() - last_range_time_).seconds() < 0.5);
-        const double ref_z = fresh_aruco ? last_aruco_alt_ : (fresh_range ? range_z_ : baro_z_);
+        const double ref_z = agl_out.agl_m;
         const double z_scale = std::max(this->get_parameter("min_scale_alt_m").as_double(), ref_z);
 
         // Ground image shifts opposite to drone motion
@@ -315,14 +362,22 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::Range>::SharedPtr range_sub_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr vis_odom_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PointStamped>::SharedPtr landing_pub_;
+  rclcpp::Publisher<drone_interfaces::msg::TerrainStatus>::SharedPtr terrain_pub_;
 
+  OpticalFlowAglEstimator agl_estimator_;
   cv::aruco::ArucoDetector aruco_detector_;
   cv::Mat prev_gray_;
   rclcpp::Time last_stamp_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_aruco_scan_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_aruco_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_range_time_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time last_odom_time_{0, 0, RCL_ROS_TIME};
   double baro_z_ = 0.0;
+  double vx_world_ = 0.0;
+  double vy_world_ = 0.0;
+  double prev_odom_x_ = 0.0;
+  double prev_odom_y_ = 0.0;
+  bool has_odom_hist_ = false;
   double range_z_ = 0.0;
   bool has_range_ = false;
   double last_aruco_alt_ = 0.0;

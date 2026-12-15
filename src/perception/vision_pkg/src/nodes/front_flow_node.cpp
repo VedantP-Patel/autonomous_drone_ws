@@ -23,6 +23,9 @@
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "drone_interfaces/msg/flow_status.hpp"
 #include "drone_interfaces/msg/mono_scan.hpp"
+#include "drone_interfaces/msg/terrain_status.hpp"
+#include "geometry_msgs/msg/vector3_stamped.hpp"
+#include "vision_pkg/optical_flow_estimators.hpp"
 
 namespace {
 double median_of(std::vector<double> & vals, double fallback) {
@@ -129,9 +132,18 @@ public:
         has_odom_pos_ = true;
       });
 
+    terrain_sub_ = this->create_subscription<drone_interfaces::msg::TerrainStatus>(
+      "/terrain_agl", 10, [this](const drone_interfaces::msg::TerrainStatus & msg) {
+        if (std::isfinite(msg.agl_m) && msg.agl_m > 0.2f) {
+          agl_m_ = msg.agl_m;
+          has_agl_ = true;
+        }
+      });
+
     flow_pub_ = this->create_publisher<drone_interfaces::msg::FlowStatus>("/flow_status", 10);
     scan_pub_ = this->create_publisher<drone_interfaces::msg::MonoScan>("/flow_mono_scan", 10);
-    RCLCPP_INFO(this->get_logger(), "FrontFlowNode started (3-axis derotation, dynamic FOE, 24-ray motion-stereo) on %s", topic.c_str());
+    terrain_cue_pub_ = this->create_publisher<geometry_msgs::msg::Vector3Stamped>("/front_terrain_cue", 10);
+    RCLCPP_INFO(this->get_logger(), "FrontFlowNode started (3-axis derotation, dynamic FOE, 24-ray motion-stereo + floor slope) on %s", topic.c_str());
   }
 
 private:
@@ -274,6 +286,8 @@ private:
 
     std::vector<double> left_div, center_div, right_div;
     std::vector<double> left_mag, right_mag;
+    std::vector<double> ground_divs, ground_expected_divs;
+    const double active_agl = std::max(0.5, has_agl_ ? agl_m_ : (has_odom_pos_ ? prev_oz_ : 2.0));
 
     for (size_t i = 0; i < prev_pts.size(); ++i) {
       if (!status[i] || err[i] > 16.0f) {
@@ -316,6 +330,13 @@ private:
           bin_divs[static_cast<size_t>(bin)].push_back(div);
         }
       }
+      // Track lower-FOV ground strip [0.65H..0.92H] to anticipate rising hills ahead
+      if (prev_pts[i].y >= 156.0f && prev_pts[i].y <= 220.0f && yp > 8.0) {
+        ground_divs.push_back(div);
+        const double expected_flat = (v_fwd_ > 0.25) ?
+          (v_fwd_ * yp / (active_agl * fy)) : 0.0;
+        ground_expected_divs.push_back(expected_flat);
+      }
     }
 
     auto div_to_ttc = [](std::vector<double> & divs) {
@@ -355,6 +376,16 @@ private:
     out.stamp = stamp;
     flow_pub_->publish(out);
 
+    const auto front_slope = FrontFlowSlopeAnalyzer::analyze(
+      ground_divs, ground_expected_divs, forward_moving, attitude_steady);
+    geometry_msgs::msg::Vector3Stamped cue;
+    cue.header.stamp = stamp;
+    cue.header.frame_id = "base_link";
+    cue.vector.x = front_slope.ahead_pitch_rad;
+    cue.vector.y = front_slope.floor_ttc_s;
+    cue.vector.z = front_slope.confidence;
+    terrain_cue_pub_->publish(cue);
+
     // Publish 24-ray motion-stereo scan requiring >=4 consistent corners & low IQR spread
     drone_interfaces::msg::MonoScan scan;
     scan.header.stamp = stamp;
@@ -364,6 +395,7 @@ private:
     scan.range_max = static_cast<float>(max_range);
     scan.ranges.assign(static_cast<size_t>(num_rays), static_cast<float>(max_range));
     scan.valid.assign(static_cast<size_t>(num_rays), false);
+    scan.terrain_pitch_rad = static_cast<float>(front_slope.ahead_pitch_rad);
 
     if (v_fwd_ > 0.30 && attitude_steady) {
       for (int k = 0; k < num_rays; ++k) {
@@ -397,8 +429,12 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr cam_info_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+  rclcpp::Subscription<drone_interfaces::msg::TerrainStatus>::SharedPtr terrain_sub_;
   rclcpp::Publisher<drone_interfaces::msg::FlowStatus>::SharedPtr flow_pub_;
   rclcpp::Publisher<drone_interfaces::msg::MonoScan>::SharedPtr scan_pub_;
+  rclcpp::Publisher<geometry_msgs::msg::Vector3Stamped>::SharedPtr terrain_cue_pub_;
+  double agl_m_ = 2.0;
+  bool has_agl_ = false;
 
   cv::Mat prev_gray_;
   rclcpp::Time last_stamp_{0, 0, RCL_ROS_TIME};

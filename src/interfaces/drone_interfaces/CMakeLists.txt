@@ -8,6 +8,7 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(builtin_interfaces REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 
@@ -15,13 +16,15 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/Detection.msg"
   "msg/Detections.msg"
   "msg/FlowStatus.msg"
+  "msg/HeightMapGrid.msg"
   "msg/MissionState.msg"
   "msg/MonoScan.msg"
+  "msg/TerrainStatus.msg"
   "msg/TrackedObject.msg"
   "msg/TrackedObjects.msg"
   "msg/WorldObject.msg"
   "msg/WorldObjects.msg"
-  DEPENDENCIES builtin_interfaces geometry_msgs std_msgs
+  DEPENDENCIES builtin_interfaces geometry_msgs nav_msgs std_msgs
 )
 
 ament_export_dependencies(rosidl_default_runtime)

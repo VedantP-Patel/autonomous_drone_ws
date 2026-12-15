@@ -8,7 +8,9 @@
 #include <vector>
 
 #include "builtin_interfaces/msg/time.hpp"
+#include "drone_interfaces/msg/height_map_grid.hpp"
 #include "drone_interfaces/msg/mono_scan.hpp"
+#include "drone_interfaces/msg/terrain_status.hpp"
 #include "drone_interfaces/msg/world_objects.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
 #include "visualization_msgs/msg/marker.hpp"
@@ -16,14 +18,14 @@
 namespace world_model_pkg
 {
 
-/// Configuration for the 2D Log-Odds raycast & OpenCV ESDF costmap.
+/// Configuration for the 2.5D Log-Odds raycast, terrain/height layers & OpenCV ESDF costmap.
 struct GridConfig
 {
   int grid_size = 120;
   double resolution = 0.25;
   bool world_fixed = true;
-  double robot_radius = 0.55;
-  double inflation_radius = 1.45;
+  double robot_radius = 0.80;
+  double inflation_radius = 2.40;
   float log_odds_hit = 0.42f;
   float log_odds_miss = 0.45f;
   float log_odds_thresh = 0.80f;
@@ -40,6 +42,7 @@ public:
   void ensureSize(int size);
   int size() const {return grid_size_;}
   bool hasScan() const {return has_scan_;}
+  bool hasTerrain() const {return has_terrain_;}
   const std::vector<float> & logOdds() const {return log_odds_;}
 
   static bool isStaticLabel(const std::string & label)
@@ -65,6 +68,15 @@ public:
     double drone_y,
     bool has_odom);
 
+  void integrateDownwardTerrain(
+    const drone_interfaces::msg::TerrainStatus & terrain,
+    const GridConfig & cfg,
+    double drone_x,
+    double drone_y,
+    double drone_yaw,
+    double baro_z,
+    bool has_odom);
+
   void buildGridAndMarkers(
     const GridConfig & cfg,
     double drone_x,
@@ -73,17 +85,26 @@ public:
     const drone_interfaces::msg::WorldObjects * world_objects,
     const builtin_interfaces::msg::Time & stamp,
     nav_msgs::msg::OccupancyGrid & occ_out,
-    visualization_msgs::msg::Marker & marker_out);
+    visualization_msgs::msg::Marker & marker_out,
+    drone_interfaces::msg::HeightMapGrid * height_map_out = nullptr);
 
 private:
   void raycastCell(
     int x0, int y0, int x1, int y1, bool hit_end,
+    float hit_top_z,
     std::vector<uint8_t> & scan_hits,
-    std::vector<uint8_t> & scan_misses) const;
+    std::vector<uint8_t> & scan_misses,
+    std::vector<float> & scan_top_z) const;
 
   std::vector<float> log_odds_;
+  std::vector<float> terrain_z_;
+  std::vector<float> obstacle_top_z_;
+  std::vector<uint8_t> scan_hits_buf_;
+  std::vector<uint8_t> scan_misses_buf_;
+  std::vector<float> scan_top_buf_;
   int grid_size_ = 120;
   bool has_scan_ = false;
+  bool has_terrain_ = false;
 };
 
 }  // namespace world_model_pkg
