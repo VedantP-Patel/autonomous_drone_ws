@@ -1,0 +1,21 @@
+mission_controller:
+  ros__parameters:
+    auto_start: true
+    pose_topic: "/odom"
+    kp: 1.2
+    kp_yaw: 1.5
+    max_speed: 1.5
+    max_yaw_rate: 1.2
+    takeoff_alt: 2.0
+    hover_duration: 2.0
+    lookahead_dist: 1.45
+    max_accel: 2.2
+    waypoint_tolerance: 0.35
+    home_tolerance: 0.5
+    freeze_timeout: 0.5
+    hover_timeout: 1.0
+    emergency_timeout: 3.0
+    safety_bubble_cost: 65.0
+    safety_repulsion_gain: 0.75
+    min_scan_brake_dist: 0.75
+    min_scan_slow_dist: 1.15

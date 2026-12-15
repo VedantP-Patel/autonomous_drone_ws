@@ -1,0 +1,11 @@
+path_planner:
+  ros__parameters:
+    auto_start: true
+    planner_plugin: "planning_pkg::EsdfAStarPlanner"
+    lethal_cost_threshold: 95
+    los_cost_threshold: 58
+    replan_cost_threshold: 72
+    lookahead_distance: 1.45
+    replan_improvement_ratio: 0.88
+    esdf_weight: 0.18
+    pose_topic: "/odom"

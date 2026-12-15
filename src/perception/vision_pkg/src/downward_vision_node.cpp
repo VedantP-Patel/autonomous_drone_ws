@@ -1,0 +1,314 @@
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <memory>
+#include <vector>
+
+#include <Eigen/Geometry>
+
+#include "cv_bridge/cv_bridge.hpp"
+#include "image_geometry/pinhole_camera_model.hpp"
+#include "opencv2/imgproc.hpp"
+#include "opencv2/objdetect/aruco_detector.hpp"
+#include "opencv2/video/tracking.hpp"
+#include "rclcpp/rclcpp.hpp"
+#include "rclcpp_components/register_node_macro.hpp"
+#include "geometry_msgs/msg/point_stamped.hpp"
+#include "nav_msgs/msg/odometry.hpp"
+#include "sensor_msgs/msg/camera_info.hpp"
+#include "sensor_msgs/msg/image.hpp"
+#include "sensor_msgs/msg/imu.hpp"
+#include "sensor_msgs/msg/range.hpp"
+#include "tf2/utils.hpp"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
+
+namespace {
+double median_val(std::vector<double> & v) {
+  if (v.empty()) return 0.0;
+  const size_t mid = v.size() / 2;
+  std::nth_element(v.begin(), v.begin() + mid, v.end());
+  return v[mid];
+}
+}  // namespace
+
+namespace vision_pkg
+{
+
+class DownwardVisionNode : public rclcpp::Node {
+public:
+  explicit DownwardVisionNode(const rclcpp::NodeOptions & options = rclcpp::NodeOptions())
+  : Node("downward_vision_node", rclcpp::NodeOptions(options).use_intra_process_comms(true)),
+    aruco_detector_(cv::aruco::getPredefinedDictionary(cv::aruco::DICT_4X4_50))
+  {
+    this->declare_parameter("image_topic", "/camera/downward/image_raw");
+    this->declare_parameter("camera_info_topic", "/camera/downward/camera_info");
+    this->declare_parameter("hfov_rad", 1.047);
+    this->declare_parameter("marker_id", 0);
+    this->declare_parameter("marker_size_m", 0.90);
+    this->declare_parameter("min_scale_alt_m", 0.50);
+
+    auto sensor_qos = rclcpp::SensorDataQoS();
+    const std::string topic = this->get_parameter("image_topic").as_string();
+
+    image_sub_ = this->create_subscription<sensor_msgs::msg::Image>(
+      topic, sensor_qos,
+      std::bind(&DownwardVisionNode::image_callback, this, std::placeholders::_1));
+
+    cam_info_sub_ = this->create_subscription<sensor_msgs::msg::CameraInfo>(
+      this->get_parameter("camera_info_topic").as_string(), sensor_qos,
+      [this](const sensor_msgs::msg::CameraInfo & msg) {
+        if (msg.k[0] > 1.0 && msg.width > 0 && msg.height > 0) {
+          const double sx = 320.0 / static_cast<double>(msg.width);
+          const double sy = 240.0 / static_cast<double>(msg.height);
+          sensor_msgs::msg::CameraInfo ci = msg;
+          ci.width = 320;
+          ci.height = 240;
+          ci.k[0] *= sx; ci.k[2] *= sx; ci.k[4] *= sy; ci.k[5] *= sy;
+          ci.p = {ci.k[0], 0.0, ci.k[2], 0.0, 0.0, ci.k[4], ci.k[5], 0.0, 0.0, 0.0, 1.0, 0.0};
+          cam_model_.fromCameraInfo(ci);
+        }
+      });
+
+    odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
+      "/odom", sensor_qos, [this](const nav_msgs::msg::Odometry & msg) {
+        // Barometer / EKF2 altitude (zero LiDAR)
+        baro_z_ = std::max(0.0, msg.pose.pose.position.z);
+        yaw_ = tf2::getYaw(msg.pose.pose.orientation);
+      });
+
+    imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
+      "/imu/data", sensor_qos, [this](const sensor_msgs::msg::Imu & msg) {
+        gyro_x_ = msg.angular_velocity.x;
+        gyro_y_ = msg.angular_velocity.y;
+      });
+
+    range_sub_ = this->create_subscription<sensor_msgs::msg::Range>(
+      "/rangefinder", sensor_qos, [this](const sensor_msgs::msg::Range & msg) {
+        if (std::isfinite(msg.range) && msg.range > 0.05f &&
+            (msg.max_range <= msg.min_range || (msg.range >= msg.min_range && msg.range <= msg.max_range)))
+        {
+          range_z_ = msg.range;
+          last_range_time_ = this->now();
+          has_range_ = true;
+        }
+      });
+
+    vis_odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>("/visual_odom", 10);
+    landing_pub_ = this->create_publisher<geometry_msgs::msg::PointStamped>("/landing_target", 10);
+
+    RCLCPP_INFO(
+      this->get_logger(),
+      "DownwardVisionNode started (barometer/rangefinder-scaled flow + ArUco ID=%ld) on %s",
+      this->get_parameter("marker_id").as_int(), topic.c_str());
+  }
+
+private:
+  void detect_landing_pad(
+    const cv::Mat & gray,
+    const rclcpp::Time & stamp,
+    double fx,
+    double fy)
+  {
+    std::vector<int> ids;
+    std::vector<std::vector<cv::Point2f>> corners;
+    aruco_detector_.detectMarkers(gray, corners, ids);
+
+    const int target_id = static_cast<int>(this->get_parameter("marker_id").as_int());
+    const double marker_size = this->get_parameter("marker_size_m").as_double();
+
+    for (size_t i = 0; i < ids.size(); ++i) {
+      if (ids[i] != target_id || corners[i].size() < 4) {
+        continue;
+      }
+      cv::Point2f center(0.0f, 0.0f);
+      for (const auto & p : corners[i]) {
+        center += p;
+      }
+      center *= 0.25f;
+
+      // Apparent marker side length in pixels gives metric height without LiDAR
+      double perim = 0.0;
+      for (size_t k = 0; k < 4; ++k) {
+        perim += cv::norm(corners[i][k] - corners[i][(k + 1) % 4]);
+      }
+      const double side_px = std::max(4.0, perim * 0.25);
+      const double est_alt = std::clamp((marker_size * fx) / side_px, 0.15, 25.0);
+      last_aruco_alt_ = est_alt;
+      last_aruco_time_ = stamp;
+      has_aruco_alt_ = true;
+
+      const double cx = gray.cols * 0.5;
+      const double cy = gray.rows * 0.5;
+      // Camera pitched +90 deg down: optical X (+right) = body -Y, optical Y (+down) = body -X
+      geometry_msgs::msg::PointStamped target;
+      target.header.stamp = stamp;
+      target.header.frame_id = "base_link";
+      target.point.x = -((center.y - cy) / fy) * est_alt;
+      target.point.y = -((center.x - cx) / fx) * est_alt;
+      target.point.z = est_alt;
+      landing_pub_->publish(target);
+      break;
+    }
+  }
+
+  void image_callback(const sensor_msgs::msg::Image::SharedPtr msg) {
+    cv_bridge::CvImageConstPtr cv_ptr;
+    try {
+      cv_ptr = cv_bridge::toCvShare(msg, "mono8");
+    } catch (const cv_bridge::Exception &) {
+      try {
+        cv_ptr = cv_bridge::toCvCopy(msg, "mono8");
+      } catch (const cv_bridge::Exception &) {
+        return;
+      }
+    }
+
+    cv::Mat gray;
+    if (cv_ptr->image.cols != 320 || cv_ptr->image.rows != 240) {
+      cv::resize(cv_ptr->image, gray, cv::Size(320, 240), 0, 0, cv::INTER_AREA);
+    } else {
+      gray = cv_ptr->image;
+    }
+
+    const rclcpp::Time stamp = (msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0)
+      ? this->now()
+      : rclcpp::Time(msg->header.stamp);
+    const double hfov = this->get_parameter("hfov_rad").as_double();
+    const bool has_cam = cam_model_.initialized() && cam_model_.fx() > 1.0;
+    const double fx = has_cam ? cam_model_.fx() : (gray.cols / (2.0 * std::tan(hfov * 0.5)));
+    const double fy = has_cam ? cam_model_.fy() : fx;
+
+    detect_landing_pad(gray, stamp, fx, fy);
+
+    if (prev_gray_.empty()) {
+      prev_gray_ = gray.clone();
+      last_stamp_ = stamp;
+      return;
+    }
+
+    const double dt = (stamp - last_stamp_).seconds();
+    if (dt < 0.02) {
+      return;
+    }
+
+    std::vector<cv::Point2f> prev_pts;
+    cv::goodFeaturesToTrack(prev_gray_, prev_pts, 60, 0.01, 14.0);
+    if (prev_pts.size() >= 6) {
+      std::vector<cv::Point2f> next_pts;
+      std::vector<uchar> status;
+      std::vector<float> err;
+      cv::calcOpticalFlowPyrLK(prev_gray_, gray, prev_pts, next_pts, status, err, cv::Size(17, 17), 3);
+
+      std::vector<double> dus, dvs;
+      for (size_t i = 0; i < prev_pts.size(); ++i) {
+        if (status[i] && err[i] < 15.0f) {
+          dus.push_back(next_pts[i].x - prev_pts[i].x);
+          dvs.push_back(next_pts[i].y - prev_pts[i].y);
+        }
+      }
+
+      if (dus.size() >= 4) {
+        const double raw_du_med = median_val(dus);
+        const double raw_dv_med = median_val(dvs);
+        std::vector<double> filtered_du, filtered_dv;
+        filtered_du.reserve(dus.size());
+        filtered_dv.reserve(dvs.size());
+        for (size_t i = 0; i < dus.size(); ++i) {
+          if (std::abs(dus[i] - raw_du_med) <= 12.0 && std::abs(dvs[i] - raw_dv_med) <= 12.0) {
+            filtered_du.push_back(dus[i]);
+            filtered_dv.push_back(dvs[i]);
+          }
+        }
+        const double clean_du = filtered_du.empty() ? raw_du_med : median_val(filtered_du);
+        const double clean_dv = filtered_dv.empty() ? raw_dv_med : median_val(filtered_dv);
+
+        // Pitch (+gyro_y) shifts ground along image Y (dv < 0); Roll (+gyro_x) shifts ground along image X (du < 0)
+        const double du_med = clean_du + gyro_x_ * fx * dt;
+        const double dv_med = clean_dv + gyro_y_ * fy * dt;
+        const double gated_du = (std::abs(du_med) < 0.30) ? 0.0 : du_med;
+        const double gated_dv = (std::abs(dv_med) < 0.30) ? 0.0 : dv_med;
+
+        const bool fresh_aruco = has_aruco_alt_ && ((stamp - last_aruco_time_).seconds() < 0.6);
+        const bool fresh_range = has_range_ && ((this->now() - last_range_time_).seconds() < 0.5);
+        const double ref_z = fresh_aruco ? last_aruco_alt_ : (fresh_range ? range_z_ : baro_z_);
+        const double z_scale = std::max(this->get_parameter("min_scale_alt_m").as_double(), ref_z);
+
+        // Ground image shifts opposite to drone motion
+        const Eigen::Vector2d v_body(
+          (gated_dv / (fy * dt)) * z_scale,
+          (gated_du / (fx * dt)) * z_scale);
+        const Eigen::Vector2d v_enu = Eigen::Rotation2Dd(yaw_) * v_body;
+
+        est_x_ += v_enu.x() * dt;
+        est_y_ += v_enu.y() * dt;
+
+        tf2::Quaternion q_yaw;
+        q_yaw.setRPY(0.0, 0.0, yaw_);
+
+        nav_msgs::msg::Odometry vo;
+        vo.header.stamp = stamp;
+        vo.header.frame_id = "odom";
+        vo.child_frame_id = "base_link";
+        vo.pose.pose.position.x = est_x_;
+        vo.pose.pose.position.y = est_y_;
+        vo.pose.pose.position.z = ref_z;
+        vo.pose.pose.orientation = tf2::toMsg(q_yaw);
+        vo.twist.twist.linear.x = v_enu.x();
+        vo.twist.twist.linear.y = v_enu.y();
+        const double vel_var = (filtered_du.size() >= 6) ? 0.04 : 0.25;
+        vo.twist.covariance[0] = vel_var;
+        vo.twist.covariance[7] = vel_var;
+        vo.twist.covariance[14] = 0.25;
+        vo.pose.covariance[0] = 0.08;
+        vo.pose.covariance[7] = 0.08;
+        vo.pose.covariance[14] = 0.25;
+        vis_odom_pub_->publish(vo);
+      } else {
+        nav_msgs::msg::Odometry vo;
+        vo.header.stamp = stamp;
+        vo.header.frame_id = "odom";
+        vo.child_frame_id = "base_link";
+        vo.pose.pose.position.x = est_x_;
+        vo.pose.pose.position.y = est_y_;
+        vo.pose.pose.position.z = baro_z_;
+        vo.pose.pose.orientation.z = std::sin(yaw_ * 0.5);
+        vo.pose.pose.orientation.w = std::cos(yaw_ * 0.5);
+        vo.twist.covariance[0] = 999.0;
+        vo.twist.covariance[7] = 999.0;
+        vis_odom_pub_->publish(vo);
+      }
+    }
+
+    prev_gray_ = gray.clone();
+    last_stamp_ = stamp;
+  }
+
+  rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr cam_info_sub_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::Range>::SharedPtr range_sub_;
+  rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr vis_odom_pub_;
+  rclcpp::Publisher<geometry_msgs::msg::PointStamped>::SharedPtr landing_pub_;
+
+  cv::aruco::ArucoDetector aruco_detector_;
+  cv::Mat prev_gray_;
+  rclcpp::Time last_stamp_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time last_aruco_time_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time last_range_time_{0, 0, RCL_ROS_TIME};
+  double baro_z_ = 0.0;
+  double range_z_ = 0.0;
+  bool has_range_ = false;
+  double last_aruco_alt_ = 0.0;
+  bool has_aruco_alt_ = false;
+  double yaw_ = 0.0;
+  double gyro_x_ = 0.0;
+  double gyro_y_ = 0.0;
+  double est_x_ = 0.0;
+  double est_y_ = 0.0;
+  image_geometry::PinholeCameraModel cam_model_;
+};
+
+}  // namespace vision_pkg
+
+RCLCPP_COMPONENTS_REGISTER_NODE(vision_pkg::DownwardVisionNode)

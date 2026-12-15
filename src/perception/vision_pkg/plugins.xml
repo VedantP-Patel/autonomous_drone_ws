@@ -1,0 +1,11 @@
+<library path="vision_pkg_plugins">
+  <class type="vision_pkg::GazeboColorDetector" base_class_type="vision_pkg::IDetector">
+    <description>HSV color pillar/person and Part2.STL CAD wall slice detector for Gazebo simulation.</description>
+  </class>
+  <class type="vision_pkg::FloorSeamDetector" base_class_type="vision_pkg::IDetector">
+    <description>Color-agnostic MAD floor baseline + Sobel seam obstacle detector for indoor floors.</description>
+  </class>
+  <class type="vision_pkg::YoloOnnxDetector" base_class_type="vision_pkg::IDetector">
+    <description>OpenCV DNN 320x320 YOLO11n ONNX detector with NMS for real hardware.</description>
+  </class>
+</library>

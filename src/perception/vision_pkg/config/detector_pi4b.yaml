@@ -1,0 +1,16 @@
+detector_node:
+  ros__parameters:
+    auto_start: true
+    detector_plugin: "vision_pkg::YoloOnnxDetector"
+    detection_fps: 5.0
+    image_topic: "/camera/front/image_raw"
+    camera_info_topic: "/camera/front/camera_info"
+    model_path: ""
+    depth_model_path: ""
+    depth_input_size: 192
+    confidence_threshold: 0.45
+    gazebo_color_mode: false
+    adaptive_floor_seam: true
+    hfov_rad: 1.047
+    num_scan_rays: 24
+    max_scan_range: 8.0

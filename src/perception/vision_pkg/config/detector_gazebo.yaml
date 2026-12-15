@@ -1,0 +1,17 @@
+detector_node:
+  ros__parameters:
+    auto_start: true
+    detector_plugin: "vision_pkg::GazeboColorDetector"
+    detection_fps: 10.0
+    image_topic: "/camera/front/image_raw"
+    camera_info_topic: "/camera/front/camera_info"
+    confidence_threshold: 0.45
+    min_contour_area: 500.0
+    min_box_width: 12
+    min_box_height: 24
+    gazebo_color_mode: true
+    detect_walls: true
+    adaptive_floor_seam: true
+    hfov_rad: 1.047
+    num_scan_rays: 24
+    max_scan_range: 8.0

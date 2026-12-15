@@ -581,7 +581,8 @@ def run_suite() -> int:
         wait_for_subs(
             node,
             [node.odom_pub, node.det_pub, node.vis_odom_pub],
-            topics=('/mavros/vision_pose/pose', '/mavros/obstacle/send', '/occupancy_grid'))
+            topics=('/mavros/vision_pose/pose', '/mavros/obstacle/send', '/occupancy_grid', '/tracked_objects_enriched'))
+        spin_for(node, 0.3)
         # Both occupancy_manager and ardupilot_mavros_bridge subscribe to /mono_scan
         end_ms = time.time() + 5.0
         while time.time() < end_ms and node.mono_scan_pub.get_subscription_count() < 2:
